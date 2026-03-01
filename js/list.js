@@ -144,8 +144,8 @@ function renderList(container, list) {
     list.forEach((item, index) => {
         const card = document.createElement('div');
         card.className = 'char-card fade-in';
-        // Pass index to openModal
-        card.onclick = () => openModal(index);
+        // Pass character ID to openModal
+        card.onclick = () => openModal(item.id);
 
         const imgUrl = item.image_url ? item.image_url : 'https://placehold.co/400x400?text=No+Image';
 
@@ -325,8 +325,8 @@ function setupModalEvents() {
     });
 }
 
-function openModal(index) {
-    const charData = allCharacters[index];
+function openModal(id) {
+    const charData = allCharacters.find(c => c.id === id);
     if (!charData) return;
 
     currentModalCharId = charData.id; // Store ID
