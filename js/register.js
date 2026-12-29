@@ -1,67 +1,140 @@
 /**
  * Register Page Logic
- * 新規登録画面の制御を行う
+ * 登録・編集画面の制御を行う
+ *
+ * 保存は、入力欄の内容でサーバー側の内容を置き換える。入力欄に出ていないものは保存で消えるため、
+ * 項目の一覧・タグの一覧・今の内容がすべてそろい、入力欄に出し終えるまで送信できないようにしている。
  */
 
-// Mock Definitions (Fallback if API fails or not implemented yet)
-const MOCK_DEFS = {
-    "ext_001": {
-        "title": "基本情報",
-        "items": [
-            { "key": "cv_name", "label": "CV (声優名)" },
-            { "key": "birthday", "label": "誕生日" }
-        ]
-    },
-    "ext_002": {
-        "title": "詳細プロフィール",
-        "items": [
-            { "key": "height", "label": "身長" },
-            { "key": "three_sizes", "label": "スリーサイズ (B/W/H)" },
-            { "key": "shoes_size", "label": "靴のサイズ" }
-        ]
-    },
-    "ext_003": {
-        "title": "その他設定",
-        "items": [
-            { "key": "image_color", "label": "イメージカラー" }
-        ]
-    }
+// 画面に出す項目の分類（管理者が増やした分類はまだ出さない。出していない分類は送らない）
+const SHOWN_CATEGORIES = ['ext_001', 'ext_002', 'ext_003'];
+
+let currentEditId = null; // 編集中のキャラの ID。新規登録なら null
+
+const formState = {
+    defs: null,       // 項目の一覧（読み込めるまで null）
+    tagDefs: null,    // タグの一覧（読み込めるまで null）
+    content: null,    // 入力欄に出す内容（編集するキャラか、控えの JSON）
+    loading: false,
+    sending: false,
+    filled: false     // 一覧と内容を入力欄に出し終えたか
 };
 
-
-let currentEditId = null; // ID if in Edit Mode
+// 入力欄ごとの元の値。触っていない欄は、元の値をそのまま送る
+// （入力欄は改行を落とし、数も文字に変えるため、欄から読み直すと内容が変わる）
+const originals = new WeakMap();
 
 document.addEventListener('DOMContentLoaded', () => {
     init();
 });
 
 async function init() {
-    // 0. Check for Edit Mode (First priority)
-    const urlParams = new URLSearchParams(window.location.search);
-    const id = urlParams.get('id');
+    setupValidation();
+    document.getElementById('register-form').addEventListener('submit', handleSubmit);
+    document.getElementById('btn-reload-defs').addEventListener('click', loadAllDefinitions);
+
+    const id = new URLSearchParams(window.location.search).get('id');
     if (id) {
         startEditMode(id);
     }
 
-    // 1. Setup Import
     setupImport();
-
-    // 2. Setup Inquiry Flow
     setupInquiry();
 
-    // 3. Load Definitions
-    await Promise.all([
-        loadDefinitions(),
-        loadTagDefinitions()
-    ]);
-
-    // 4. Setup Validation Listeners
-    setupValidation();
-
-    // 5. Setup Form Submit
-    const form = document.getElementById('register-form');
-    form.addEventListener('submit', HandleSubmit);
+    await loadAllDefinitions();
 }
+
+/* --- 失敗の理由 --- */
+
+/** 失敗の種類を持つエラー。画面には reason から作った文だけを出す */
+class RequestError extends Error {
+    constructor(reason, detail) {
+        super(detail || reason);
+        this.reason = reason;
+    }
+}
+
+/**
+ * サーバーの言葉から、失敗の種類を見分ける
+ * （仕様の言葉と、今のサーバーの言葉の両方を受け付ける）
+ */
+function classifyFailure(message) {
+    const text = String(message || '');
+    if (text.includes('Incorrect password')) return 'wrongPassword';
+    if (text.includes('Password required') || text.includes('ID/Pass required')) return 'noPassword';
+    if (text.includes('Character not found') || /(^|: )Not found$/.test(text)) return 'notFound';
+    if (text.includes('DuplicateError')) return 'duplicate';
+    if (text.includes('名前入力エラー')) return 'noName';
+    if (/\bBusy\b/.test(text)) return 'busy';
+    return 'unknown';
+}
+
+/**
+ * サーバーへ頼み、成功の返事だけを返す。失敗は RequestError にする
+ */
+async function requestAPI(action, payload) {
+    let res;
+    try {
+        res = await callAPI(action, payload);
+    } catch (e) {
+        throw new RequestError('network', e.message);
+    }
+    if (!res || typeof res !== 'object') throw new RequestError('network', '返事を読めない');
+    if (res.status !== 'success') throw new RequestError(classifyFailure(res.message), res.message);
+    return res;
+}
+
+/**
+ * 失敗の理由を、画面に出す文にする
+ * @param {Error} error
+ * @param {'auth'|'register'|'update'} scene - 起きた場面
+ */
+function failureText(error, scene) {
+    const saving = scene !== 'auth';
+    switch (error.reason) {
+        case 'wrongPassword': return 'パスワードが違います。';
+        case 'noPassword': return 'パスワードを入力してください。';
+        case 'notFound': return 'キャラが見つかりません。削除された可能性があります。';
+        case 'duplicate': return '同じ名前のキャラが既にいます。名前を変えて、もう一度お試しください。';
+        case 'noName': return 'メインにする方の名前を入れてください。';
+        case 'busy': return `混み合っていて${saving ? '保存' : '確認'}できませんでした。少し待って、もう一度お試しください。`;
+        case 'network':
+            if (!saving) return '通信できませんでした。電波の状態を確かめて、もう一度お試しください。';
+            // 返事だけが届かず、保存は済んでいることがある
+            return '通信できず、保存できたか確かめられませんでした。入力した内容は残っています。'
+                + (scene === 'register'
+                    ? '一覧に出ていないか確かめてから、もう一度お試しください。'
+                    : '電波の状態を確かめて、もう一度お試しください。');
+        default: return `${saving ? '保存' : '確認'}できませんでした。時間をおいて、もう一度お試しください。`;
+    }
+}
+
+/* --- 送信ボタンと知らせ --- */
+
+function canSave() {
+    return formState.filled && !formState.sending;
+}
+
+function updateSubmitButton() {
+    const btn = document.querySelector('#register-form button[type="submit"]');
+    btn.disabled = !canSave();
+    if (formState.sending) btn.textContent = '送信中...';
+    else if (formState.loading) btn.textContent = '読み込み中...';
+    else btn.textContent = currentEditId ? '更新する' : '登録する';
+
+    // 送信中に控えを読み込むと、送った内容と画面が食い違うため
+    document.getElementById('import-json').disabled = formState.sending;
+}
+
+/** 送信ボタンの上に知らせを出す。空なら消す */
+function showNotice(text, { reload = false } = {}) {
+    const notice = document.getElementById('form-notice');
+    document.getElementById('form-notice-text').textContent = text;
+    document.getElementById('btn-reload-defs').style.display = reload ? 'inline-block' : 'none';
+    notice.style.display = text ? 'block' : 'none';
+}
+
+/* --- 編集モード --- */
 
 /**
  * 編集モード開始
@@ -74,8 +147,6 @@ function startEditMode(id) {
     document.querySelector('h1').textContent = "📝 Edit Entry";
     const tagline = document.querySelector('header p');
     if (tagline) tagline.textContent = "キャラクター情報の編集";
-    const submitBtn = document.querySelector('button[type="submit"]');
-    if (submitBtn) submitBtn.textContent = "更新する";
 
     // Show Auth Modal
     const authModal = document.getElementById('auth-modal');
@@ -90,16 +161,19 @@ function startEditMode(id) {
  * 認証処理
  */
 async function checkAuth() {
-    const pwdInput = document.getElementById('auth-password');
-    const pwd = pwdInput.value;
+    const id = currentEditId;
+    const pwd = document.getElementById('auth-password').value;
     const errText = document.getElementById('auth-error');
+    const showError = text => {
+        errText.textContent = text;
+        errText.style.display = 'block';
+    };
 
     // Reset Error
     errText.style.display = 'none';
 
     if (!pwd) {
-        errText.textContent = 'パスワードを入力してください';
-        errText.style.display = 'block';
+        showError('パスワードを入力してください。');
         return;
     }
 
@@ -109,377 +183,216 @@ async function checkAuth() {
     btn.disabled = true;
 
     try {
-        const res = await callAPI('getEditData', { id: currentEditId, password: pwd });
+        const res = await requestAPI('getEditData', { id: id, password: pwd });
+        if (!isPlainObject(res.data)) throw new RequestError('unknown', 'データが無い');
 
-        if (res.status === 'success' && res.data) {
-            // Success
-            document.getElementById('auth-modal').style.display = 'none';
-            UI.unlockScroll();
+        // 待っている間に、控えの読み込みで新規登録へ切り替わっていたら何もしない
+        if (currentEditId !== id) return;
 
-            // Fill Form
-            fillForm(res.data, pwd);
-
-        } else {
-            throw new Error(res.message || '認証に失敗しました');
-        }
-
+        document.getElementById('auth-modal').style.display = 'none';
+        UI.unlockScroll();
+        setContent(res.data, pwd);
     } catch (e) {
         console.error(e);
-        errText.textContent = 'パスワードが違います'; // Simplify message for user
-        errText.style.display = 'block';
+        showError(failureText(e, 'auth'));
     } finally {
         btn.textContent = orgText;
         btn.disabled = false;
     }
 }
 
-/**
- * フォームにデータを充填
- */
-function fillForm(data, password) {
-    // Basic Info
-    const radios = document.getElementsByName('is_en_main');
-    const isEn = (data.is_en_main === true || data.is_en_main === 'true');
-    radios.forEach(r => {
-        if (r.value === String(isEn)) r.checked = true;
-    });
-    // Trigger validation update
-    const evt = new Event('change');
-    radios[0].dispatchEvent(evt); // Dispatch on any to trigger handler
-
-    document.getElementById('name_kana').value = data.name_kana || '';
-    document.getElementById('name_en').value = data.name_en || '';
-    document.getElementById('name_hk').value = data.name_hk || '';
-    document.getElementById('trainer_name').value = data.trainer_name || '';
-    document.getElementById('image_url').value = data.image_url || '';
-
-    // Password (Auto-fill)
-    // If password is '', it means it's an import, so we leave it empty.
-    if (password) document.getElementById('password').value = password;
-
-    // Dynamic Fields
-    // Predefined items
-    document.querySelectorAll('[data-category]').forEach(input => {
-        const catKey = input.dataset.category;
-        const itemKey = input.dataset.key;
-
-        if (data[catKey] && data[catKey][itemKey]) {
-            input.value = data[catKey][itemKey];
-        }
-    });
-
-    // Free items (ext_003)
-    if (data.ext_003 && data.ext_003.free && Array.isArray(data.ext_003.free)) {
-        const container = document.getElementById('free-items-container');
-        // Clear existing empty inputs if any? usually container has predefined items too.
-        // We append free items.
-        data.ext_003.free.forEach(fItem => {
-            addFreeItem(container, fItem.label, fItem.value);
-        });
-    }
-
-    // Tags
-    if (data.tags_json) {
-        fillTags(data.tags_json);
-    }
-    if (data.is_tag_locked) {
-        const locked = (data.is_tag_locked === true || data.is_tag_locked === 'true');
-        const lockCb = document.querySelector('input[name="is_tag_locked"]');
-        if (lockCb) lockCb.checked = locked;
-    }
-}
-
-// Override addFreeItem to accept values
-function addFreeItem(container, label = '', value = '') {
-    const idx = container.querySelectorAll('.free-item-row').length;
-    const div = document.createElement('div');
-    div.className = 'form-group free-item-row';
-    div.style.display = 'flex';
-    div.style.gap = '10px';
-    div.style.alignItems = 'center';
-
-    div.innerHTML = `
-        <input type="text" placeholder="項目名 (例: 好きな食べ物)" class="free-label-input" style="flex:1;" value="${label}">
-        <span>:</span>
-        <input type="text" placeholder="値" class="free-value-input" style="flex:2;" value="${value}">
-        <button type="button" class="btn-remove" onclick="this.parentElement.remove()">×</button>
-    `;
-    container.appendChild(div);
-}
-
+/* --- 一覧の読み込み --- */
 
 /**
- * バリデーション設定
+ * 項目とタグの一覧を読み込む。読み込めている方は読み直さない
  */
-function setupValidation() {
-    const radios = document.getElementsByName('is_en_main');
-    const labelKana = document.getElementById('req-kana');
-    const labelEn = document.getElementById('req-en');
-    const anyKana = document.getElementById('any-kana');
-    const anyEn = document.getElementById('any-en');
+async function loadAllDefinitions() {
+    if (formState.loading) return;
+    formState.loading = true;
+    showNotice('');
+    updateSubmitButton();
+    setLoadingText(true);
 
-    const updateRequired = () => {
-        let isEn = false;
-        for (let r of radios) { if (r.checked && r.value === 'true') isEn = true; }
-
-        if (isEn) {
-            // English Main
-            if (labelKana) labelKana.style.display = 'none';
-            if (anyKana) anyKana.style.display = 'inline-block';
-
-            if (labelEn) labelEn.style.display = 'inline-block';
-            if (anyEn) anyEn.style.display = 'none';
-        } else {
-            // Kana Main
-            if (labelKana) labelKana.style.display = 'inline-block';
-            if (anyKana) anyKana.style.display = 'none';
-
-            if (labelEn) labelEn.style.display = 'none';
-            if (anyEn) anyEn.style.display = 'inline-block';
-        }
-    };
-
-    radios.forEach(r => r.addEventListener('change', updateRequired));
-    updateRequired(); // init
-}
-
-/**
- * 送信処理
- */
-async function HandleSubmit(e) {
-    e.preventDefault();
-    const form = e.target;
-
-    // 1. Validation
-    const fd = new FormData(form);
-    const isEnMain = fd.get('is_en_main') === 'true';
-    const nameKana = fd.get('name_kana');
-    const nameEn = fd.get('name_en');
-    const password = fd.get('password');
-
-    if (isEnMain) {
-        if (!nameEn) { alert('欧字名をメインにする場合は Name (English) が必須です。'); return; }
-    } else {
-        if (!nameKana) { alert('カナ名をメインにする場合は 名前 (カナ) が必須です。'); return; }
-    }
-
-    if (!password) { alert('編集用パスワードは必須です。'); return; }
-
-    // 2. Data Construction (Flattened for GAS)
-    const payload = {
-        id: currentEditId || undefined, // Add ID if updating
-        // Basic Info
-        is_en_main: isEnMain,
-        name_kana: nameKana,
-        name_en: nameEn,
-        name_hk: fd.get('name_hk'),
-        trainer_name: fd.get('trainer_name'),
-        image_url: fd.get('image_url'),
-        password: password,
-        is_tag_locked: fd.get('is_tag_locked') === 'true',
-        tags_json: collectTags()
-    };
-
-    // Collect dynamic inputs
-    document.querySelectorAll('[data-category]').forEach(input => {
-        const cat = input.dataset.category;
-        const key = input.dataset.key;
-        const val = input.value;
-
-        if (!payload[cat]) payload[cat] = {};
-        if (val) payload[cat][key] = val;
-    });
-
-    // Free items
-    const freeRows = document.querySelectorAll('.free-item-row');
-    if (freeRows.length > 0) {
-        if (!payload['ext_003']) payload['ext_003'] = {};
-        if (!payload['ext_003']['free']) payload['ext_003']['free'] = [];
-
-        freeRows.forEach(row => {
-            const l = row.querySelector('.free-label-input').value;
-            const v = row.querySelector('.free-value-input').value;
-            if (l && v) {
-                payload['ext_003']['free'].push({ label: l, value: v });
-            }
-        });
-    }
-
-    // 3. UI Status Update
-    const submitBtn = form.querySelector('button[type="submit"]');
-    const originalBtnText = submitBtn.textContent;
-    submitBtn.disabled = true;
-    submitBtn.textContent = '送信中...';
-
-    // Decide Action
-    const action = currentEditId ? 'update' : 'register';
-
-    try {
-        // Send to API
-        const res = await callAPI(action, payload);
-
-        // Strict Error Handling
-        if (res.status !== 'success') {
-            throw new Error(res.message || '処理中にサーバーエラーが発生しました。');
-        }
-
-        // Success Flow
-        form.style.display = 'none';
-        const successView = document.getElementById('success-view');
-        successView.style.display = 'block';
-
-        // Update Message for Edit
-        if (currentEditId) {
-            successView.querySelector('h2').textContent = '🎉 更新完了';
-            successView.querySelector('p').textContent = 'キャラクター情報の更新が完了しました。';
-        }
-
-        const dlBtn = document.getElementById('btn-download-json');
-        dlBtn.onclick = () => downloadJSON(payload, `backup_${new Date().getTime()}.json`);
-
-    } catch (err) {
-        alert(`${currentEditId ? '更新' : '登録'}に失敗しました。\n${err.message}`);
-        console.error(err);
-        submitBtn.disabled = false;
-        submitBtn.textContent = originalBtnText;
-    }
-}
-
-/**
- * 定義を取得してフォームを描画する
- */
-async function loadDefinitions() {
-    const container = document.getElementById('dynamic-fields');
-    const loading = document.getElementById('dynamic-fields-loading');
-
-    try {
-        let defs = null;
+    const load = async (key, action) => {
+        if (formState[key]) return;
         try {
-            // Attempt to fetch from API
-            const result = await callAPI('getDefs');
-
-            // Fix: Check for 'defs' (Array) instead of 'data' (Object)
-            if (result && result.status === 'success' && result.defs) {
-                // Adapter: Convert Array to Object map for renderForm
-                defs = {};
-                result.defs.forEach(row => {
-                    // Expecting row: { col_id: "ext_001", category_name: "...", items: ["..."] }
-                    if (row.col_id && row.items) {
-                        defs[row.col_id] = {
-                            title: row.category_name || row.col_id,
-                            items: row.items.map(itemStr => ({
-                                key: itemStr,   // Use the string as both key and label
-                                label: itemStr
-                            }))
-                        };
-                    }
-                });
-            }
+            const res = await requestAPI(action);
+            if (!Array.isArray(res.defs)) throw new RequestError('unknown', '一覧が無い');
+            formState[key] = toDefinitions(res.defs);
         } catch (e) {
-            console.warn('API getDefs failed, using mock data.', e);
+            console.error(e);
         }
+    };
+    await Promise.all([load('defs', 'getDefs'), load('tagDefs', 'getTagsDefs')]);
 
-        // Fallback to mock if API failed or returned empty
-        if (!defs) {
-            defs = MOCK_DEFS;
-        }
+    formState.loading = false;
+    setLoadingText(false);
 
-        renderForm(container, defs);
-
-    } catch (e) {
-        container.innerHTML = `<p class="error">定義の読み込みに失敗しました。</p>`;
-        console.error(e);
-    } finally {
-        loading.style.display = 'none';
+    if (!formState.defs || !formState.tagDefs) {
+        showNotice('項目やタグの一覧を読み込めませんでした。設定が消えるのを防ぐため、今は保存できません。', { reload: true });
+        updateSubmitButton();
+        return;
     }
+    fillWhenReady();
+}
+
+function setLoadingText(on) {
+    ['dynamic-fields-loading', 'tag-section-loading'].forEach(id => {
+        document.getElementById(id).style.display = on ? 'block' : 'none';
+    });
+}
+
+/** サーバーの一覧（行の配列）を、行の順を保った Map にする */
+function toDefinitions(rows) {
+    const defs = new Map();
+    rows.forEach(row => {
+        if (!row || !row.col_id) return;
+        const items = Array.isArray(row.items) ? row.items.map(String) : [];
+        defs.set(row.col_id, {
+            title: row.category_name || row.col_id,
+            isFixed: row.is_fixed === true || row.is_fixed === 'true',
+            items: [...new Set(items)]
+        });
+    });
+    return defs;
+}
+
+/* --- 内容を入力欄に出す --- */
+
+function isPlainObject(v) {
+    return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
 /**
- * フォーム動的描画
+ * 入力欄に出す内容を決める。項目とタグは、一覧がそろってから出す
+ * @param {Object} data - 編集するキャラか、控えの JSON
+ * @param {string} password - 控えのときは空
  */
-function renderForm(container, defs) {
-    container.innerHTML = ''; // Clear
+function setContent(data, password) {
+    formState.content = data;
+    formState.filled = false;
 
-    // Order: ext_001 -> ext_002 -> ext_003
-    const order = ['ext_001', 'ext_002', 'ext_003'];
+    // Basic Info
+    const isEn = (data.is_en_main === true || data.is_en_main === 'true');
+    document.getElementsByName('is_en_main').forEach(r => {
+        r.checked = (r.value === String(isEn));
+    });
+    updateRequiredBadges();
 
-    order.forEach(catKey => {
-        if (!defs[catKey]) return;
-        const cat = defs[catKey];
+    ['name_kana', 'name_en', 'name_hk', 'trainer_name', 'image_url'].forEach(key => {
+        setFieldValue(document.getElementById(key), data[key]);
+    });
+    document.getElementById('password').value = password;
+    document.querySelector('input[name="is_tag_locked"]').checked =
+        (data.is_tag_locked === true || data.is_tag_locked === 'true');
 
-        // Wrapper
-        const section = document.createElement('div');
-        section.className = 'form-section';
+    fillWhenReady();
+}
 
-        // Render based on category type
+/**
+ * 必要なものがすべてそろっていれば、項目とタグの入力欄を作り、保存できるようにする
+ */
+function fillWhenReady() {
+    const hasDefs = formState.defs && formState.tagDefs;
+    const hasContent = !currentEditId || formState.content;
+    if (hasDefs) {
+        showNotice(hasContent ? '' : 'パスワードの確認が済んでいないため、保存できません。ページを開き直して、パスワードを入れてください。');
+    }
+    if (hasDefs && hasContent) {
+        const content = formState.content || {};
+        renderForm(document.getElementById('dynamic-fields'), formState.defs, content);
+        renderTagSection(document.getElementById('tag-container'), formState.tagDefs, content.tags_json);
+        formState.filled = true;
+    }
+    updateSubmitButton();
+}
+
+/** 入力欄に値を出し、元の値を覚える */
+function setFieldValue(input, raw) {
+    const has = raw !== undefined && raw !== null;
+    input.value = !has ? '' : (typeof raw === 'object' ? JSON.stringify(raw) : String(raw));
+    if (has) originals.set(input, { raw: raw, shown: input.value });
+    else originals.delete(input);
+}
+
+/** 入力欄が、値を出した時から変わっていないか */
+function isUntouched(input) {
+    const org = originals.get(input);
+    return !!org && org.shown === input.value;
+}
+
+/** 送る値。触っていなければ元の値をそのまま返す */
+function getFieldValue(input) {
+    return isUntouched(input) ? originals.get(input).raw : input.value;
+}
+
+/**
+ * 項目の入力欄を作る
+ */
+function renderForm(container, defs, content) {
+    container.replaceChildren();
+    let fieldNo = 0;
+
+    SHOWN_CATEGORIES.forEach(catKey => {
+        const cat = defs.get(catKey);
+        const values = isPlainObject(content[catKey]) ? content[catKey] : {};
+        // 一覧から分類ごと外れていても、値があれば出す
+        if (!cat && Object.keys(values).length === 0) return;
+
+        const title = cat ? cat.title : `一覧に無い分類（${catKey}）`;
+        const items = cat ? cat.items : [];
+        const hasFreeRows = Array.isArray(values.free);
+
+        const section = createElement('div', 'form-section');
+        let fields;
         if (catKey === 'ext_001') {
-            // Plain display
-            section.innerHTML = `<h3>${cat.title}</h3>`;
-            const fieldsFunc = (items) => {
-                let html = '';
-                items.forEach(item => {
-                    html += `
-                        <div class="form-group">
-                            <label for="dyn_${item.key}">${item.label}</label>
-                            <input type="text" id="dyn_${item.key}" name="dyn_${item.key}" data-category="${catKey}" data-key="${item.key}">
-                        </div>
-                    `;
-                });
-                return html;
-            };
-            section.innerHTML += fieldsFunc(cat.items);
-
-        } else if (catKey === 'ext_002') {
-            // Accordion
-            const details = document.createElement('details');
-            details.innerHTML = `<summary>${cat.title} (クリックで開閉)</summary>`;
-
-            const content = document.createElement('div');
-            content.className = 'accordion-content';
-
-            cat.items.forEach(item => {
-                content.innerHTML += `
-                    <div class="form-group">
-                        <label for="dyn_${item.key}">${item.label}</label>
-                        <input type="text" id="dyn_${item.key}" name="dyn_${item.key}" data-category="${catKey}" data-key="${item.key}">
-                    </div>
-                `;
-            });
-            details.appendChild(content);
+            // 最初の分類は常に開いておく
+            section.appendChild(createElement('h3', '', title));
+            fields = section;
+        } else {
+            const details = createElement('details');
+            details.appendChild(createElement('summary', '', `${title} (クリックで開閉)`));
+            fields = createElement('div', 'accordion-content');
+            details.appendChild(fields);
             section.appendChild(details);
+        }
 
-        } else if (catKey === 'ext_003') {
-            // Accordion + Add Button (Free items)
-            const details = document.createElement('details');
-            details.innerHTML = `<summary>${cat.title} (クリックで開閉)</summary>`;
+        const addField = (key, isUnlisted) => {
+            const group = createElement('div', 'form-group');
+            const input = createElement('input');
+            input.type = 'text';
+            input.id = `dyn_${fieldNo++}`;
+            input.dataset.category = catKey;
+            input.dataset.key = key;
+            const label = createElement('label', '', key);
+            label.htmlFor = input.id;
+            if (isUnlisted) label.appendChild(createElement('span', 'badge-unlisted', '一覧に無い項目'));
+            setFieldValue(input, Object.hasOwn(values, key) ? values[key] : undefined);
+            group.append(label, input);
+            fields.appendChild(group);
+        };
 
-            const content = document.createElement('div');
-            content.className = 'accordion-content free-items-container';
-            content.id = 'free-items-container';
+        items.forEach(key => addField(key, false));
+        Object.keys(values)
+            .filter(key => !items.includes(key) && !(key === 'free' && hasFreeRows))
+            .forEach(key => addField(key, true));
 
-            // Initial predefined items
-            cat.items.forEach(item => {
-                content.innerHTML += `
-                    <div class="form-group">
-                        <label for="dyn_${item.key}">${item.label}</label>
-                        <input type="text" id="dyn_${item.key}" name="dyn_${item.key}" data-category="${catKey}" data-key="${item.key}">
-                    </div>
-                `;
-            });
+        // 自由項目
+        if (catKey === 'ext_003' || hasFreeRows) {
+            const rows = createElement('div', 'free-items-container');
+            rows.dataset.freeCategory = catKey;
+            if (hasFreeRows) {
+                rows.dataset.hadFree = 'true';
+                values.free.forEach(item => addFreeItem(rows, item));
+            }
+            fields.appendChild(rows);
 
-            // Add Button Area
-            const btnArea = document.createElement('div');
-            btnArea.className = 'mt-4 text-center';
-            const addBtn = document.createElement('button');
+            const btnArea = createElement('div', 'mt-4 text-center');
+            const addBtn = createElement('button', 'btn btn-test', '＋ 自由項目を追加');
             addBtn.type = 'button';
-            addBtn.className = 'btn btn-test'; // reuse small style
-            addBtn.textContent = '＋ 自由項目を追加';
-            addBtn.onclick = () => addFreeItem(content);
+            addBtn.addEventListener('click', () => addFreeItem(rows));
             btnArea.appendChild(addBtn);
-
-            details.appendChild(content);
-            details.appendChild(btnArea);
-            section.appendChild(details);
+            fields.appendChild(btnArea);
         }
 
         container.appendChild(section);
@@ -487,108 +400,92 @@ function renderForm(container, defs) {
 }
 
 /**
- * タグ定義を取得して描画
+ * 自由項目の行を足す
+ * @param {Object} [item] - 元の内容。新しい行なら省く
  */
-async function loadTagDefinitions() {
-    const container = document.getElementById('tag-container');
-    const loading = document.getElementById('tag-section-loading');
-    if (loading) loading.style.display = 'block';
+function addFreeItem(container, item) {
+    const row = createElement('div', 'form-group free-item-row');
+    row.style.display = 'flex';
+    row.style.gap = '10px';
+    row.style.alignItems = 'center';
 
-    try {
-        const res = await callAPI('getTagsDefs');
-        if (res.status === 'success' && res.defs && Array.isArray(res.defs)) {
-            // Convert Array to Object based on col_id
-            const formattedDefs = {};
-            res.defs.forEach(row => {
-                if (row.col_id) {
-                    formattedDefs[row.col_id] = {
-                        name: row.category_name,
-                        is_fixed: row.is_fixed,
-                        items: row.items // API returns 'items'
-                    };
-                }
-            });
-            renderTagSection(container, formattedDefs);
-        } else {
-            // Mock
-            console.warn('API getTagsDefs failed/empty.');
-            // renderTagSection(container, MOCK_TAG_DEFS); // Removed Mock
-            container.innerHTML = '<p class="error">タグ定義がありません。</p>';
-        }
-    } catch (e) {
-        console.warn('Tag load failed', e);
-        // Fail silently or show error? For now use Mock fallback logic can be here
-        // renderTagSection(container, MOCK_TAG_DEFS);
-        container.innerHTML = '<p class="error">タグ定義の読み込みに失敗しました</p>';
-    } finally {
-        if (loading) loading.style.display = 'none';
-    }
+    const addInput = (className, placeholder, flex, raw) => {
+        const input = createElement('input', className);
+        input.type = 'text';
+        input.placeholder = placeholder;
+        input.style.flex = flex;
+        input.style.minWidth = '0';
+        setFieldValue(input, raw);
+        return input;
+    };
+    const source = item || {};
+    const removeBtn = createElement('button', 'btn-remove', '×');
+    removeBtn.type = 'button';
+    removeBtn.addEventListener('click', () => row.remove());
+
+    row.append(
+        addInput('free-label-input', '項目名 (例: 好きな食べ物)', '1', source.label),
+        createElement('span', '', ':'),
+        addInput('free-value-input', '値', '2', source.value),
+        removeBtn
+    );
+    container.appendChild(row);
 }
 
-// Removed MOCK_TAG_DEFS
+/**
+ * タグの入力欄を作る。一覧に無いタグも、チェックの付いた選択肢として出す
+ */
+function renderTagSection(container, defs, tagsJson) {
+    container.replaceChildren();
+    const current = isPlainObject(tagsJson) ? tagsJson : {};
 
-function renderTagSection(container, defs) {
-    container.innerHTML = '';
+    const colIds = [...defs.keys()];
+    Object.keys(current).forEach(colId => {
+        // 一覧から分類ごと外れたタグ
+        if (!defs.has(colId) && currentTagNames(current, colId).length > 0) colIds.push(colId);
+    });
 
-    // Sort keys if needed
-    Object.keys(defs).forEach(colId => {
-        const cat = defs[colId];
-        // Ensure we use col_id from API keys
+    colIds.forEach(colId => {
+        const cat = defs.get(colId);
+        const items = cat ? cat.items : [];
+        const names = currentTagNames(current, colId);
 
-        const wrapper = document.createElement('div');
-        wrapper.className = 'tag-category-group';
+        const wrapper = createElement('div', 'tag-category-group');
         wrapper.style.marginBottom = '15px';
         wrapper.dataset.colId = colId; // Store ID for collection
+        originals.set(wrapper, names);
 
-        const title = document.createElement('h4');
-        title.className = 'tag-cat-title';
-        title.textContent = cat.name || cat.category_name || colId;
+        const title = createElement('h4', 'tag-cat-title', cat ? cat.title : `一覧に無い分類（${colId}）`);
         title.style.fontSize = '0.95rem';
         title.style.marginBottom = '5px';
         title.style.borderBottom = '1px solid #eee';
         wrapper.appendChild(title);
 
-        const chipsContainer = document.createElement('div');
-        chipsContainer.className = 'tag-chips-select-area';
+        const chipsContainer = createElement('div', 'tag-chips-select-area');
         chipsContainer.style.display = 'flex';
         chipsContainer.style.flexWrap = 'wrap';
         chipsContainer.style.gap = '8px';
 
-        // Render existing tags (candidates)
-        if (cat.items && Array.isArray(cat.items)) {
-            cat.items.forEach(tagName => {
-                const label = document.createElement('label');
-                label.className = 'tag-select-chip';
-                // Style handled in CSS
-
-                const chk = document.createElement('input');
-                chk.type = 'checkbox';
-                chk.name = `tag_select_${colId}`; // Dynamic Name
-                chk.value = tagName;
-                chk.style.marginRight = '4px';
-
-                label.appendChild(chk);
-                label.appendChild(document.createTextNode(tagName));
-
-                chipsContainer.appendChild(label);
-            });
-        }
+        new Set([...items, ...names]).forEach(tagName => {
+            const label = createElement('label', 'tag-select-chip');
+            const chk = createElement('input');
+            chk.type = 'checkbox';
+            chk.value = tagName;
+            chk.checked = names.includes(tagName);
+            chk.style.marginRight = '4px';
+            label.append(chk, tagName);
+            if (!items.includes(tagName)) label.appendChild(createElement('span', 'badge-unlisted', '一覧に無いタグ'));
+            chipsContainer.appendChild(label);
+        });
         wrapper.appendChild(chipsContainer);
 
         // Free Input (For is_fixed: false)
-        // Check boolean strictly (API might return "true"/"false" string or boolean)
-        const isFixed = (cat.is_fixed === true || cat.is_fixed === 'true');
-
-        if (!isFixed) {
-            const freeInputDiv = document.createElement('div');
-            freeInputDiv.className = 'tag-free-input-area';
+        if (cat && !cat.isFixed) {
+            const freeInputDiv = createElement('div', 'tag-free-input-area');
             freeInputDiv.style.marginTop = '8px';
 
-            const ta = document.createElement('textarea');
-            ta.id = `tag_free_${colId}`;
-            ta.name = `tag_free_${colId}`;
+            const ta = createElement('textarea', 'form-control');
             ta.placeholder = "追加したいタグを入力 (改行区切り)";
-            ta.className = 'form-control';
             ta.style.width = '100%';
             ta.style.fontSize = '0.9rem';
             ta.rows = 2;
@@ -601,75 +498,152 @@ function renderTagSection(container, defs) {
     });
 }
 
+/** 今付いているタグの名前（付いている順） */
+function currentTagNames(tagsJson, colId) {
+    const list = Array.isArray(tagsJson[colId]) ? tagsJson[colId] : [];
+    return list
+        .map(tag => (isPlainObject(tag) ? tag.name : tag))
+        .filter(name => name !== undefined && name !== null && name !== '')
+        .map(String);
+}
+
+/* --- バリデーション --- */
+
+/**
+ * バリデーション設定
+ */
+function setupValidation() {
+    document.getElementsByName('is_en_main').forEach(r => r.addEventListener('change', updateRequiredBadges));
+    updateRequiredBadges(); // init
+}
+
+/** メインにする名前に合わせて、必須・任意の印を切り替える */
+function updateRequiredBadges() {
+    const isEn = document.querySelector('input[name="is_en_main"][value="true"]').checked;
+    const show = (id, on) => { document.getElementById(id).style.display = on ? 'inline-block' : 'none'; };
+    show('req-kana', !isEn);
+    show('any-kana', isEn);
+    show('req-en', isEn);
+    show('any-en', !isEn);
+}
+
+/* --- 送信 --- */
+
+/** 入力欄から項目を集める。画面に出していない分類は含めない */
+function collectFields() {
+    const result = {};
+    const category = key => (result[key] = result[key] || {});
+
+    document.querySelectorAll('#dynamic-fields [data-category]').forEach(input => {
+        const cat = category(input.dataset.category);
+        if (isUntouched(input) || input.value) cat[input.dataset.key] = getFieldValue(input);
+    });
+
+    document.querySelectorAll('#dynamic-fields [data-free-category]').forEach(rows => {
+        const free = [];
+        rows.querySelectorAll('.free-item-row').forEach(row => {
+            const label = row.querySelector('.free-label-input');
+            const value = row.querySelector('.free-value-input');
+            // 片方だけ書かれた行も、黙って捨てずに送る
+            if (label.value || value.value) free.push({ label: getFieldValue(label), value: getFieldValue(value) });
+        });
+        const cat = category(rows.dataset.freeCategory);
+        if (free.length > 0 || rows.dataset.hadFree) cat.free = free;
+    });
+
+    return result;
+}
+
+/** 選ばれたタグを集める。元から付いていたものは、元の順のまま先に並べる */
 function collectTags() {
     const validTags = {}; // { cat_001: [ {name: "A", type: "owner"} ] }
 
-    // Iterate over rendered categories via dataset
-    document.querySelectorAll('.tag-category-group').forEach(group => {
-        const colId = group.dataset.colId;
-        if (!colId) return;
+    document.querySelectorAll('#tag-container .tag-category-group').forEach(group => {
+        const checked = [...group.querySelectorAll('input[type="checkbox"]:checked')].map(chk => chk.value);
+        const names = originals.get(group).filter(name => checked.includes(name));
+        const add = name => { if (name && !names.includes(name)) names.push(name); };
 
-        const list = [];
+        checked.forEach(add);
+        const ta = group.querySelector('textarea');
+        if (ta) ta.value.split('\n').forEach(line => add(line.trim()));
 
-        // Checked items
-        group.querySelectorAll(`input[name="tag_select_${colId}"]:checked`).forEach(chk => {
-            list.push({ name: chk.value, type: 'owner' });
-        });
-
-        // Free items
-        const ta = group.querySelector(`textarea[name="tag_free_${colId}"]`);
-        if (ta && ta.value.trim()) {
-            const lines = ta.value.split('\n');
-            lines.forEach(line => {
-                const val = line.trim();
-                // Avoid duplicates with checked items AND within free text
-                if (val && !list.some(item => item.name === val)) {
-                    list.push({ name: val, type: 'owner' });
-                }
-            });
-        }
-
-        if (list.length > 0) {
-            validTags[colId] = list;
+        if (names.length > 0) {
+            validTags[group.dataset.colId] = names.map(name => ({ name: name, type: 'owner' }));
         }
     });
 
     return validTags;
 }
 
-function fillTags(tagsJson) {
-    if (!tagsJson) return;
+/**
+ * 送信処理
+ */
+async function handleSubmit(e) {
+    e.preventDefault();
+    if (!canSave()) return;
 
-    Object.keys(tagsJson).forEach(colId => {
-        const tagList = tagsJson[colId]; // Array of {name, type}
-        if (!Array.isArray(tagList)) return;
+    const form = e.target;
+    const editId = currentEditId;
+    const value = id => getFieldValue(document.getElementById(id));
 
-        const existingNames = new Set();
+    // 1. Validation
+    const isEnMain = document.querySelector('input[name="is_en_main"][value="true"]').checked;
+    const password = document.getElementById('password').value;
 
-        // 1. Check existing boxes
-        tagList.forEach(tObj => {
-            const chk = document.querySelector(`input[name="tag_select_${colId}"][value="${CSS.escape(tObj.name)}"]`);
-            if (chk) {
-                chk.checked = true;
-                existingNames.add(tObj.name);
-            }
-        });
+    if (isEnMain) {
+        if (!value('name_en')) { alert('欧字名をメインにする場合は Name (English) が必須です。'); return; }
+    } else {
+        if (!value('name_kana')) { alert('カナ名をメインにする場合は 名前 (カナ) が必須です。'); return; }
+    }
 
-        // 2. Add to textarea if not in existing boxes
-        const freeNames = [];
-        tagList.forEach(tObj => {
-            if (!existingNames.has(tObj.name)) {
-                freeNames.push(tObj.name);
-            }
-        });
+    if (!password) { alert('編集用パスワードは必須です。'); return; }
 
-        if (freeNames.length > 0) {
-            const ta = document.getElementById(`tag_free_${colId}`);
-            if (ta) {
-                ta.value = freeNames.join('\n');
-            }
-        }
-    });
+    // 2. Data Construction (Flattened for GAS)
+    const payload = {
+        id: editId || undefined, // Add ID if updating
+        // Basic Info
+        is_en_main: isEnMain,
+        name_kana: value('name_kana'),
+        name_en: value('name_en'),
+        name_hk: value('name_hk'),
+        trainer_name: value('trainer_name'),
+        image_url: value('image_url'),
+        password: password,
+        is_tag_locked: document.querySelector('input[name="is_tag_locked"]').checked,
+        tags_json: collectTags(),
+        ...collectFields()
+    };
+
+    // 3. Send
+    const action = editId ? 'update' : 'register';
+    formState.sending = true;
+    showNotice('');
+    updateSubmitButton();
+
+    try {
+        await requestAPI(action, payload);
+    } catch (err) {
+        console.error(err);
+        showNotice(failureText(err, action));
+        return;
+    } finally {
+        formState.sending = false;
+        updateSubmitButton();
+    }
+
+    // Success Flow
+    form.style.display = 'none';
+    const successView = document.getElementById('success-view');
+    successView.style.display = 'block';
+
+    // Update Message for Edit
+    if (editId) {
+        successView.querySelector('h2').textContent = '🎉 更新完了';
+        successView.querySelector('p').textContent = 'キャラクター情報の更新が完了しました。';
+    }
+
+    const dlBtn = document.getElementById('btn-download-json');
+    dlBtn.onclick = () => downloadJSON(payload, `backup_${new Date().getTime()}.json`);
 }
 
 function downloadJSON(data, filename) {
@@ -700,15 +674,39 @@ function setupImport() {
     }
 }
 
+/** 入力欄に、何か 1 つでも入っているか（まだ出し終えていない内容も含む） */
+function hasAnyInput() {
+    if (formState.content && !formState.filled) return true;
+    return [...document.querySelectorAll('#register-form input, #register-form textarea')].some(el => {
+        if (el.type === 'radio') return el.value === 'true' && el.checked;
+        if (el.type === 'checkbox') return el.checked;
+        return el.value !== '';
+    });
+}
+
 function handleFileSelect(e) {
     const file = e.target.files[0];
     if (!file) return;
 
+    const showFailure = err => {
+        console.error(err);
+        alert('JSONの読み込みに失敗しました。\n正しい形式のバックアップファイルを選択してください。');
+    };
+
     const reader = new FileReader();
+    reader.onerror = () => {
+        showFailure(reader.error);
+        e.target.value = ''; // Reset input
+    };
     reader.onload = (event) => {
         try {
             const data = JSON.parse(event.target.result);
-            if (!data) throw new Error('Empty JSON');
+            if (!isPlainObject(data)) throw new Error('控えの形ではない JSON');
+
+            // 入力済みの内容が、操作の間違いで消えないように確かめる
+            if (hasAnyInput() && !window.confirm('入力済みの内容があります。\n控えを読み込むと、今の入力は消えて、ファイルの内容だけになります。\n（保存済みのデータは変わりません）\n\n読み込みますか？')) {
+                return;
+            }
 
             // --- Reset to Register Mode (Fix 09-3) ---
             currentEditId = null;
@@ -724,8 +722,6 @@ function handleFileSelect(e) {
             document.querySelector('h1').textContent = "✨ New Entry";
             const tagline = document.querySelector('header p');
             if (tagline) tagline.textContent = "新規キャラクター登録";
-            const submitBtn = document.querySelector('button[type="submit"]');
-            if (submitBtn) submitBtn.textContent = "登録する";
 
             // 3. Cleanse URL (Remove ?id=... if present)
             const url = new URL(window.location);
@@ -735,11 +731,10 @@ function handleFileSelect(e) {
             }
 
             // 4. Fill Form
-            fillForm(data, ''); // Empty password
+            setContent(data, ''); // Empty password
             alert('JSONを読み込みました。\n名前の末尾に「(再登録)」を追加し、パスワード欄を空にしました。\n新しいパスワードを設定して登録してください。');
         } catch (err) {
-            console.error(err);
-            alert('JSONの読み込みに失敗しました。\n正しい形式のバックアップファイルを選択してください。');
+            showFailure(err);
         } finally {
             e.target.value = ''; // Reset input
         }
@@ -854,12 +849,13 @@ function renderInquiryResult(modal, id) {
     resDiv.innerHTML = `
         <p style="color: green; font-weight: bold; margin-bottom: 10px;">問い合わせを送信しました。</p>
         <p>以下のIDを必ず控えてください。</p>
-        <input type="text" value="${id}" readonly class="form-control" style="text-align: center; font-size: 1.2rem; margin: 10px 0;">
+        <input type="text" readonly class="form-control" style="text-align: center; font-size: 1.2rem; margin: 10px 0;">
         <p style="font-size: 0.9rem; color: #666; mb-3">解決報告時にこのIDが必要になります。</p>
         <div style="margin-top: 20px;">
              <button class="btn btn-primary" onclick="window.location.href='register.html'">編集を終了して新規登録へ</button>
         </div>
     `;
+    resDiv.querySelector('input').value = id; // サーバーから返った文字なので、HTML に埋め込まない
 
     // Toggle
     if (formDiv) formDiv.style.display = 'none';

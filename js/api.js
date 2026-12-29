@@ -18,7 +18,8 @@ async function callAPI(action, payload = {}) {
         payload: payload
     };
 
-    console.log(`[API Request] Action: ${action}`, payload);
+    // 送る内容と返事の中身は書き出さない（パスワードなどを開発者向け表示に残さないため）
+    console.log(`[API Request] Action: ${action}`);
 
     try {
         const response = await fetch(url, {
@@ -39,7 +40,7 @@ async function callAPI(action, payload = {}) {
         }
 
         const jsonResponse = await response.json();
-        console.log(`[API Response]`, jsonResponse);
+        console.log(`[API Response] Action: ${action}, status: ${jsonResponse && jsonResponse.status}`);
         return jsonResponse;
 
     } catch (error) {

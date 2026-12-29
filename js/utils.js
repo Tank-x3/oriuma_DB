@@ -15,6 +15,22 @@ function formatDate(dateStr) {
 }
 
 /**
+ * 文字だけを入れた要素を作る。
+ * 登録された文字を画面に出すときは、innerHTML に埋め込まず、必ずこれか textContent を使う
+ * （埋め込むと、書き込まれた処理が見た人のブラウザで動くため）
+ * @param {string} tag - 要素名
+ * @param {string} [className] - クラス名
+ * @param {string} [text] - 中に入れる文字
+ * @returns {HTMLElement}
+ */
+function createElement(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+}
+
+/**
  * HTML特殊文字をエスケープする (XSS対策)
  * @param {string} str - エスケープ対象の文字列
  * @returns {string} - エスケープ後の文字列

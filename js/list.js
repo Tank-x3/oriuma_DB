@@ -10,16 +10,13 @@ let activeFilters = { tags: [] }; // Filter state
 let currentGuestTags = null; // Temp store for guest editing
 
 document.addEventListener('DOMContentLoaded', () => {
+    setupModalEvents(); // 登録が重ならないよう、ここで 1 回だけ呼ぶ（initList はタグの保存後にも動く）
     initList();
-    setupModalEvents();
 });
 
 async function initList() {
     const grid = document.getElementById('character-grid');
     const loading = document.getElementById('loading-view');
-
-    // Setup Events
-    setupModalEvents();
 
     // Fetch News (Parallel)
     fetchNews();
@@ -70,9 +67,9 @@ async function initList() {
     } catch (e) {
         console.error(e);
         loading.style.display = 'none';
-        grid.innerHTML = `<div class="error-msg text-center">
-            <p>エラーが発生しました: ${e.message}</p>
-        </div>`;
+        const errorBox = createElement('div', 'error-msg text-center');
+        errorBox.append(createElement('p', '', `エラーが発生しました: ${e.message}`));
+        grid.replaceChildren(errorBox);
     }
 }
 
@@ -84,25 +81,17 @@ async function fetchNews() {
         const res = await callAPI('getNews');
         if (res.status === 'success' && res.news && Array.isArray(res.news) && res.news.length > 0) {
 
-            let html = '<ul class="news-list">';
+            const newsList = createElement('ul', 'news-list');
 
             res.news.forEach(item => {
-                const date = item.date || '---';
-                const label = item.label || ''; // e.g. [Info]
-                const msg = item.message || '';
-
-                html += `
-                    <li class="news-item">
-                        <span class="news-date">${date}</span>
-                        ${label ? `<span class="news-label">${label}</span>` : ''}
-                        <span class="news-message">${msg}</span>
-                    </li>
-                `;
+                const row = createElement('li', 'news-item');
+                row.append(createElement('span', 'news-date', item.date || '---'), ' ');
+                if (item.label) row.append(createElement('span', 'news-label', item.label), ' '); // e.g. [Info]
+                row.append(createElement('span', 'news-message', item.message || ''));
+                newsList.append(row);
             });
 
-            html += '</ul>';
-
-            ticker.innerHTML = html;
+            ticker.replaceChildren(newsList);
             ticker.style.display = 'block';
             ticker.className = 'news-ticker-area';
         }
@@ -131,6 +120,18 @@ function processDefs(defsArray) {
 }
 
 /**
+ * キャラの画像を作る。http:// か https:// で始まる URL だけを使い、ほかは「画像なし」の絵にする
+ */
+function createCharImage(data, { lazy = false } = {}) {
+    const url = String(data.image_url || '').trim();
+    const img = createElement('img');
+    if (lazy) img.loading = 'lazy'; // src より先に決めないと効かない
+    img.alt = data.name;
+    img.src = /^https?:\/\//i.test(url) ? url : 'https://placehold.co/400x400?text=No+Image';
+    return img;
+}
+
+/**
  * リスト描画
  */
 function renderList(container, list) {
@@ -147,17 +148,16 @@ function renderList(container, list) {
         // Pass character ID to openModal
         card.onclick = () => openModal(item.id);
 
-        const imgUrl = item.image_url ? item.image_url : 'https://placehold.co/400x400?text=No+Image';
+        const imgArea = createElement('div', 'card-img');
+        imgArea.append(createCharImage(item, { lazy: true }));
 
-        card.innerHTML = `
-            <div class="card-img">
-                <img src="${imgUrl}" alt="${item.name}" loading="lazy">
-            </div>
-            <div class="card-info">
-                <h3>${item.name}</h3>
-                <p class="sub-text">更新: ${formatDate(item.updated_at)}</p>
-            </div>
-        `;
+        const info = createElement('div', 'card-info');
+        info.append(
+            createElement('h3', '', item.name),
+            createElement('p', 'sub-text', `更新: ${formatDate(item.updated_at)}`)
+        );
+
+        card.append(imgArea, info);
         container.appendChild(card);
     });
 }
@@ -295,7 +295,7 @@ function setupModalEvents() {
         editBtn.addEventListener('click', () => {
             // ... existing edit logic
             if (currentModalCharId) {
-                window.location.href = `register.html?id=${currentModalCharId}`;
+                window.location.href = `register.html?id=${encodeURIComponent(currentModalCharId)}`;
             }
         });
     }
@@ -317,9 +317,15 @@ function setupModalEvents() {
     // Wait, UI.setupModalClosers handles overlay click.
     // So we can remove the manual overlay listener here.
 
-    // Close on ESC
+    // Esc で、開いている方の画面を閉じる
     document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && modal.style.display === 'flex') {
+        if (e.key !== 'Escape') return;
+        // 日本語入力の変換を取り消す Esc では閉じない（Safari は isComposing だけでは見分けられず、keyCode が 229 になる）
+        if (e.isComposing || e.keyCode === 229) return;
+
+        if (guestModal.style.display === 'flex') {
+            closeGuestModal();
+        } else if (document.getElementById('char-modal').style.display === 'flex') {
             closeModal();
         }
     });
@@ -335,7 +341,7 @@ function openModal(id) {
     const body = document.getElementById('modal-body');
 
     // Build Content
-    body.innerHTML = renderModalContent(charData);
+    body.replaceChildren(...renderModalContent(charData));
 
     // Show
     modal.style.display = 'flex'; // Flex for centering
@@ -351,34 +357,29 @@ function closeModal() {
 
 /**
  * モーダル内コンテンツ生成
+ * @returns {HTMLElement[]} - 上から順に並べる要素
  */
 function renderModalContent(data) {
-    const imgUrl = data.image_url ? data.image_url : 'https://placehold.co/400x400?text=No+Image';
+    // --- Header ---
+    const header = createElement('div', 'modal-header-area');
+
+    const thumb = createElement('div', 'modal-thumb');
+    thumb.append(createCharImage(data));
+
+    const titleBlock = createElement('div', 'modal-title-block');
+    titleBlock.append(createElement('h2', '', data.name));
 
     // Name Logic based on is_en_main
     const isEnMain = (data.is_en_main === true || data.is_en_main === 'true');
-    let subName = '';
-    if (isEnMain) {
-        if (data.name_kana) subName = `<p class="text-sub">${data.name_kana}</p>`;
-    } else {
-        if (data.name_en) subName = `<p class="text-sub">${data.name_en}</p>`;
-    }
+    [isEnMain ? data.name_kana : data.name_en, data.name_hk].forEach(subName => {
+        if (subName) titleBlock.append(createElement('p', 'text-sub', subName));
+    });
+    titleBlock.append(createElement('p', 'trainer-badge', `Trainer: ${data.trainer_name || '未設定'}`));
 
-    let html = `
-        <div class="modal-header-area">
-            <div class="modal-thumb">
-                <img src="${imgUrl}" alt="${data.name}">
-            </div>
-            <div class="modal-title-block">
-                <h2>${data.name}</h2>
-                ${subName}
-                ${data.name_hk ? `<p class="text-sub">${data.name_hk}</p>` : ''}
-                <p class="trainer-badge">Trainer: ${data.trainer_name || '未設定'}</p>
-            </div>
-        </div>
-        <hr>
-        <div class="modal-details">
-    `;
+    header.append(thumb, titleBlock);
+
+    // --- Details ---
+    const details = createElement('div', 'modal-details');
 
     // Render Dynamic Fields based on definitions
     if (definitions) {
@@ -386,76 +387,78 @@ function renderModalContent(data) {
         ['ext_001', 'ext_002', 'ext_003'].forEach(catKey => {
             const catDef = definitions[catKey];
             const catData = data[catKey]; // Expecting object { height: "...", ... }
+            if (!catDef || !catData) return;
 
-            if (catDef && catData) {
-                html += `<div class="detail-section">
-                    <h3>${catDef.title}</h3>
-                    <table class="detail-table">`;
+            const rows = createElement('tbody');
+            const addRow = (label, value) => {
+                const tr = createElement('tr');
+                tr.append(createElement('th', '', label), createElement('td', '', value));
+                rows.append(tr);
+            };
 
-                catDef.items.forEach(item => {
-                    const val = catData[item.key];
-                    if (val) {
-                        html += `<tr>
-                            <th>${item.label}</th>
-                            <td>${val}</td>
-                         </tr>`;
-                    }
+            catDef.items.forEach(item => {
+                if (catData[item.key]) addRow(item.label, catData[item.key]);
+            });
+
+            // 自由項目。項目名だけのものも保存されているので、値のあるものだけを出す
+            if (catKey === 'ext_003' && Array.isArray(catData.free)) {
+                catData.free.forEach(fItem => {
+                    if (String(fItem.value ?? '').trim()) addRow(fItem.label, fItem.value);
                 });
-
-                // Free Items for ext_003?
-                if (catKey === 'ext_003' && catData.free && Array.isArray(catData.free)) {
-                    catData.free.forEach(fItem => {
-                        html += `<tr>
-                            <th>${fItem.label}</th>
-                            <td>${fItem.value}</td>
-                         </tr>`;
-                    });
-                }
-
-                html += `</table></div>`;
             }
+
+            const table = createElement('table', 'detail-table');
+            table.append(rows);
+            const section = createElement('div', 'detail-section');
+            section.append(createElement('h3', '', catDef.title), table);
+            details.append(section);
         });
     }
 
-    // --- Render Tags Section ---
-    html += `<div class="detail-section" style="margin-top: 20px;">
-        <h3>🏷️ タグ</h3>
-        <div class="tag-display-area" style="margin-bottom: 10px;">
-    `;
+    details.append(renderTagsSection(data));
 
-    let hasTags = false;
-    let isLocked = (data.is_tag_locked === true || data.is_tag_locked === 'true');
+    return [header, createElement('hr'), details];
+}
 
-    if (data.tags_json) {
-        Object.values(data.tags_json).forEach(tList => {
-            if (Array.isArray(tList)) {
-                tList.forEach(t => {
-                    hasTags = true;
-                    const isOwner = (t.type === 'owner');
-                    const cls = isOwner ? 'tag-chip owner' : 'tag-chip guest';
-                    const icon = isOwner ? '👑 ' : '';
-                    html += `<span class="${cls}">${icon}${t.name}</span>`;
-                });
-            }
-        });
+/**
+ * 詳細画面のタグの欄を作る
+ */
+function renderTagsSection(data) {
+    const section = createElement('div', 'detail-section');
+    section.style.marginTop = '20px';
+
+    const tagArea = createElement('div', 'tag-display-area');
+    tagArea.style.marginBottom = '10px';
+    Object.values(data.tags_json || {}).forEach(tList => {
+        if (Array.isArray(tList)) tList.forEach(t => tagArea.append(createTagChip(t)));
+    });
+    if (!tagArea.hasChildNodes()) {
+        const empty = createElement('span', '', 'タグは設定されていません');
+        empty.style.color = '#999';
+        empty.style.fontSize = '0.9rem';
+        tagArea.append(empty);
     }
-
-    if (!hasTags) html += `<span style="color:#999; font-size: 0.9rem;">タグは設定されていません</span>`;
-
-    html += `</div>`;
+    section.append(createElement('h3', '', '🏷️ タグ'), tagArea);
 
     // Guest Edit Button
-    if (isLocked) {
-        html += `<p style="font-size: 0.8rem; color: #888;">🔒 このキャラクターのタグ編集はロックされています</p>`;
+    if (data.is_tag_locked === true || data.is_tag_locked === 'true') {
+        const locked = createElement('p', '', '🔒 このキャラクターのタグ編集はロックされています');
+        locked.style.fontSize = '0.8rem';
+        locked.style.color = '#888';
+        section.append(locked);
     } else {
-        html += `<button class="btn btn-secondary btn-sm" onclick="openGuestTagEditor('${data.id}')">🏷️ タグを編集 (閲覧者用)</button>`;
+        const editBtn = createElement('button', 'btn btn-secondary btn-sm', '🏷️ タグを編集 (閲覧者用)');
+        editBtn.onclick = () => openGuestTagEditor(data.id);
+        section.append(editBtn);
     }
 
-    html += `</div>`;
-    // ---------------------------
+    return section;
+}
 
-    html += `</div>`; // End modal-details
-    return html;
+/** タグ 1 つ分の表示を作る */
+function createTagChip(tag) {
+    const isOwner = (tag.type === 'owner');
+    return createElement('span', isOwner ? 'tag-chip owner' : 'tag-chip guest', `${isOwner ? '👑 ' : ''}${tag.name}`);
 }
 
 /* --- Guest Tag Editing --- */
@@ -520,7 +523,9 @@ function renderGuestTagEditor() {
     container.innerHTML = '';
 
     if (!currentGuestTags.tags.length) {
-        container.innerHTML = '<p style="color:#999;">タグはありません</p>';
+        const empty = createElement('p', '', 'タグはありません');
+        empty.style.color = '#999';
+        container.append(empty);
     }
 
     const wrapper = document.createElement('div');
@@ -529,22 +534,15 @@ function renderGuestTagEditor() {
     wrapper.style.gap = '8px';
 
     currentGuestTags.tags.forEach((t, idx) => {
-        const span = document.createElement('span');
-        span.className = t.type === 'owner' ? 'tag-chip owner' : 'tag-chip guest';
+        const span = createTagChip(t);
         span.style.paddingRight = '5px';
-
-        // Icon
-        const icon = t.type === 'owner' ? '👑 ' : '';
-        span.innerHTML = `${icon}${t.name}`;
 
         // Delete button (Only for guest tags)
         if (t.type !== 'owner') {
-            const delBtn = document.createElement('span');
-            delBtn.innerHTML = ' &times;';
+            const delBtn = createElement('span', 'tag-del-btn', ' ×');
             delBtn.style.cursor = 'pointer';
             delBtn.style.marginLeft = '5px';
             delBtn.style.fontWeight = 'bold';
-            delBtn.className = 'tag-del-btn';
             delBtn.onclick = () => {
                 currentGuestTags.tags.splice(idx, 1);
                 renderGuestTagEditor(); // Re-render

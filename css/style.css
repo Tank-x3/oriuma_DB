@@ -493,6 +493,40 @@ a.btn-primary {
     margin-left: 4px;
 }
 
+/* 項目やタグの一覧に無いことを示す印 */
+.badge-unlisted {
+    background-color: #fff3cd;
+    color: #6b4e00;
+    font-size: 0.7rem;
+    font-weight: normal;
+    padding: 2px 6px;
+    border-radius: 4px;
+    vertical-align: middle;
+    margin-left: 6px;
+}
+
+/* 読み込み・保存の失敗の知らせ */
+.form-notice {
+    background: var(--ticker-bg);
+    color: var(--ticker-text);
+    border: 1px solid var(--ticker-border);
+    border-radius: 8px;
+    padding: 15px;
+    margin-top: 20px;
+    text-align: center;
+    font-weight: bold;
+}
+
+.form-notice .btn {
+    margin-top: 10px;
+    font-size: 0.9rem;
+}
+
+#register-form button[type="submit"]:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
 /* Radio Box Selection */
 .box-selection {
     background: var(--bg-color);

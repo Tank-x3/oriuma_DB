@@ -128,9 +128,16 @@
                     <p class="hint">※後でデータを編集・削除する際に必要になります。</p>
                 </div>
 
+                <!-- 読み込み・保存の失敗の知らせ -->
+                <div id="form-notice" class="form-notice" role="alert" style="display: none;">
+                    <p id="form-notice-text"></p>
+                    <button id="btn-reload-defs" type="button" class="btn btn-secondary">もう一度読み込む</button>
+                </div>
+
                 <!-- Actions -->
                 <div class="form-actions text-center mt-4">
-                    <button type="submit" class="btn btn-primary btn-lg">登録する</button>
+                    <!-- 読み込みが終わるまで押せない。JavaScript が動く前の送信（URL にパスワードが載る）も防ぐ -->
+                    <button type="submit" class="btn btn-primary btn-lg" disabled autocomplete="off">登録する</button>
                 </div>
 
             </form>
