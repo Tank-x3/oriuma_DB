@@ -48,3 +48,12 @@ function escapeHtml(str) {
         return escapeArgs[match];
     });
 }
+
+/** 返事が来ないまま待ち続けないよう、上限を過ぎたら失敗にする */
+function withTimeLimit(promise, ms) {
+    let timer;
+    const limit = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('返事が来ないまま、待つ時間の上限を過ぎた')), ms);
+    });
+    return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}

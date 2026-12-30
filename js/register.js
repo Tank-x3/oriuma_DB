@@ -9,6 +9,10 @@
 // 画面に出す項目の分類（管理者が増やした分類はまだ出さない。出していない分類は送らない）
 const SHOWN_CATEGORIES = ['ext_001', 'ext_002', 'ext_003'];
 
+// 返事を待つ上限（ミリ秒）。過ぎたら待つのをやめて伝える。遅れて届いた返事は使わない
+const LOAD_TIME_LIMIT = 15000;
+const SAVE_TIME_LIMIT = 45000;
+
 let currentEditId = null; // 編集中のキャラの ID。新規登録なら null
 
 const formState = {
@@ -16,8 +20,11 @@ const formState = {
     tagDefs: null,    // タグの一覧（読み込めるまで null）
     content: null,    // 入力欄に出す内容（編集するキャラか、控えの JSON）
     loading: false,
-    sending: false,
-    filled: false     // 一覧と内容を入力欄に出し終えたか
+    sending: false,   // 保存か削除を送っている間は真
+    filled: false,    // 一覧と内容を入力欄に出し終えたか
+    finished: false,  // 保存か削除が済んだか。済んだ画面からは、もう送らない
+    tempPassword: '',     // 仮のパスワードで入ったときの、その仮のパスワード
+    passwordDoubt: false  // パスワードを変える保存の返事が届かず、変わったか分からない
 };
 
 // 入力欄ごとの元の値。触っていない欄は、元の値をそのまま送る
@@ -39,7 +46,11 @@ async function init() {
     }
 
     setupImport();
-    setupInquiry();
+    setupDelete();
+    document.getElementById('btn-go-new-password').addEventListener('click', () => {
+        document.getElementById('new-password').focus();
+        document.getElementById('new-password-section').scrollIntoView({ block: 'center' });
+    });
 
     await loadAllDefinitions();
 }
@@ -61,21 +72,25 @@ class RequestError extends Error {
 function classifyFailure(message) {
     const text = String(message || '');
     if (text.includes('Incorrect password')) return 'wrongPassword';
+    if (text.includes('Temporary password expired')) return 'tempExpired';
+    if (text.includes('New password required')) return 'needNewPassword';
+    if (text.includes('New password must differ')) return 'samePassword';
     if (text.includes('Password required') || text.includes('ID/Pass required')) return 'noPassword';
     if (text.includes('Character not found') || /(^|: )Not found$/.test(text)) return 'notFound';
     if (text.includes('DuplicateError')) return 'duplicate';
     if (text.includes('名前入力エラー')) return 'noName';
+    if (text.includes('Invalid tag category')) return 'tagCategory';
     if (/\bBusy\b/.test(text)) return 'busy';
     return 'unknown';
 }
 
 /**
- * サーバーへ頼み、成功の返事だけを返す。失敗は RequestError にする
+ * サーバーへ頼み、成功の返事だけを返す。失敗と、返事が来ないまま上限を過ぎたときは RequestError にする
  */
-async function requestAPI(action, payload) {
+async function requestAPI(action, payload, limit = LOAD_TIME_LIMIT) {
     let res;
     try {
-        res = await callAPI(action, payload);
+        res = await withTimeLimit(callAPI(action, payload), limit);
     } catch (e) {
         throw new RequestError('network', e.message);
     }
@@ -87,32 +102,63 @@ async function requestAPI(action, payload) {
 /**
  * 失敗の理由を、画面に出す文にする
  * @param {Error} error
- * @param {'auth'|'register'|'update'} scene - 起きた場面
+ * @param {'auth'|'register'|'update'|'delete'} scene - 起きた場面
  */
 function failureText(error, scene) {
     const saving = scene !== 'auth';
+    const act = { auth: '確認', delete: '削除' }[scene] || '保存';
     switch (error.reason) {
-        case 'wrongPassword': return 'パスワードが違います。';
+        case 'wrongPassword':
+            if (saving && formState.passwordDoubt) {
+                return 'パスワードが違います。前の保存で、新しいパスワードに変わっていることがあります。'
+                    + '「編集用パスワード」の欄に新しいパスワードを入れて、もう一度お試しください。';
+            }
+            return 'パスワードが違います。';
+        case 'tempExpired': return '仮のパスワードの期限が切れています。もう一度、フォームから申し出てください。';
+        case 'needNewPassword': return NEW_PASSWORD_TEXTS[scene === 'delete' ? 'delete' : 'required'];
+        case 'samePassword': return NEW_PASSWORD_TEXTS.same;
         case 'noPassword': return 'パスワードを入力してください。';
         case 'notFound': return 'キャラが見つかりません。削除された可能性があります。';
         case 'duplicate': return '同じ名前のキャラが既にいます。名前を変えて、もう一度お試しください。';
         case 'noName': return 'メインにする方の名前を入れてください。';
-        case 'busy': return `混み合っていて${saving ? '保存' : '確認'}できませんでした。少し待って、もう一度お試しください。`;
+        case 'busy': return `混み合っていて${act}できませんでした。少し待って、もう一度お試しください。`;
         case 'network':
             if (!saving) return '通信できませんでした。電波の状態を確かめて、もう一度お試しください。';
-            // 返事だけが届かず、保存は済んでいることがある
+            // 返事だけが届かず、保存や削除は済んでいることがある
+            if (scene === 'delete') {
+                return '通信できず、削除できたか確かめられませんでした。一覧にこのキャラが出ていなければ、削除できています。'
+                    + '出ていれば、もう一度お試しください。入力した内容は残っています。';
+            }
             return '通信できず、保存できたか確かめられませんでした。入力した内容は残っています。'
                 + (scene === 'register'
                     ? '一覧に出ていないか確かめてから、もう一度お試しください。'
                     : '電波の状態を確かめて、もう一度お試しください。');
-        default: return `${saving ? '保存' : '確認'}できませんでした。時間をおいて、もう一度お試しください。`;
+        case 'tagCategory': return '追加できないタグが含まれているため、保存できませんでした。追加したタグを外して、もう一度お試しください。';
+        default: {
+            // サーバーが日本語の文で断ったときは、その文を伝える。英語の内部の言葉が混じるものは出さない
+            const text = error.message.replace(/^(Error:\s*)+/, '');
+            if (error.reason === 'unknown' && isServerSentence(text)) return text;
+            return `${act}できませんでした。時間をおいて、もう一度お試しください。`;
+        }
     }
 }
+
+const NEW_PASSWORD_TEXTS = {
+    required: '新しいパスワードを決めてください。仮のパスワードのままでは保存できません。',
+    same: '仮のパスワードとは違うパスワードにしてください。',
+    mismatch: '新しいパスワードが、確認の欄と違います。',
+    delete: '仮のパスワードのままでは削除できません。先に新しいパスワードを決めて保存してください。'
+};
+
+const isServerSentence = text => /[ぁ-ん]/.test(text) && !/[A-Za-z]{2,}/.test(text);
+
+/** サーバーが断ったと分かる失敗。これ以外では、保存が済んでいることがある */
+const REFUSED_REASONS = ['wrongPassword', 'noPassword', 'notFound', 'duplicate', 'noName', 'busy', 'tagCategory', 'tempExpired', 'needNewPassword', 'samePassword'];
 
 /* --- 送信ボタンと知らせ --- */
 
 function canSave() {
-    return formState.filled && !formState.sending;
+    return formState.filled && !formState.sending && !formState.finished;
 }
 
 function updateSubmitButton() {
@@ -122,15 +168,23 @@ function updateSubmitButton() {
     else if (formState.loading) btn.textContent = '読み込み中...';
     else btn.textContent = currentEditId ? '更新する' : '登録する';
 
+    // 済んだ画面に残ると、まだパスワードが変わっていないように見えるため
+    if (formState.finished) document.getElementById('temp-password-notice').style.display = 'none';
+
     // 送信中に控えを読み込むと、送った内容と画面が食い違うため
     document.getElementById('import-json').disabled = formState.sending;
+
+    const canShowDelete = currentEditId && formState.filled && !formState.finished;
+    document.getElementById('delete-section').style.display = canShowDelete ? 'block' : 'none';
+    document.getElementById('btn-open-delete').disabled = !canSave();
 }
 
 /** 送信ボタンの上に知らせを出す。空なら消す */
-function showNotice(text, { reload = false } = {}) {
+function showNotice(text, { reload = false, apply = false } = {}) {
     const notice = document.getElementById('form-notice');
     document.getElementById('form-notice-text').textContent = text;
     document.getElementById('btn-reload-defs').style.display = reload ? 'inline-block' : 'none';
+    document.getElementById('form-apply-link').style.display = apply ? 'inline-block' : 'none';
     notice.style.display = text ? 'block' : 'none';
 }
 
@@ -164,13 +218,21 @@ async function checkAuth() {
     const id = currentEditId;
     const pwd = document.getElementById('auth-password').value;
     const errText = document.getElementById('auth-error');
-    const showError = text => {
+    const applyLink = document.getElementById('auth-apply-link');
+    // つなぎ先が同じリンクを 2 つ並べない。期限切れのときだけ、文のすぐ下の「フォームで申し出る」に入れ替える
+    const showApplyLink = on => {
+        applyLink.style.display = on ? 'inline-block' : 'none';
+        document.getElementById('link-forgot-pass').style.display = on ? 'none' : '';
+    };
+    const showError = (text, { apply = false } = {}) => {
         errText.textContent = text;
         errText.style.display = 'block';
+        showApplyLink(apply);
     };
 
     // Reset Error
     errText.style.display = 'none';
+    showApplyLink(false);
 
     if (!pwd) {
         showError('パスワードを入力してください。');
@@ -184,17 +246,17 @@ async function checkAuth() {
 
     try {
         const res = await requestAPI('getEditData', { id: id, password: pwd });
-        if (!isPlainObject(res.data)) throw new RequestError('unknown', 'データが無い');
+        if (!isPlainObject(res.data)) throw new RequestError('badReply', 'データが無い');
 
         // 待っている間に、控えの読み込みで新規登録へ切り替わっていたら何もしない
         if (currentEditId !== id) return;
 
         document.getElementById('auth-modal').style.display = 'none';
         UI.unlockScroll();
-        setContent(res.data, pwd);
+        setContent(res.data, pwd, res.must_change_password === true);
     } catch (e) {
         console.error(e);
-        showError(failureText(e, 'auth'));
+        showError(failureText(e, 'auth'), { apply: e.reason === 'tempExpired' });
     } finally {
         btn.textContent = orgText;
         btn.disabled = false;
@@ -217,7 +279,7 @@ async function loadAllDefinitions() {
         if (formState[key]) return;
         try {
             const res = await requestAPI(action);
-            if (!Array.isArray(res.defs)) throw new RequestError('unknown', '一覧が無い');
+            if (!Array.isArray(res.defs)) throw new RequestError('badReply', '一覧が無い');
             formState[key] = toDefinitions(res.defs);
         } catch (e) {
             console.error(e);
@@ -267,10 +329,14 @@ function isPlainObject(v) {
  * 入力欄に出す内容を決める。項目とタグは、一覧がそろってから出す
  * @param {Object} data - 編集するキャラか、控えの JSON
  * @param {string} password - 控えのときは空
+ * @param {boolean} [isTemporary] - 仮のパスワードで入ったか
  */
-function setContent(data, password) {
+function setContent(data, password, isTemporary = false) {
     formState.content = data;
     formState.filled = false;
+    formState.tempPassword = isTemporary ? password : '';
+    formState.passwordDoubt = false;
+    resetPasswordSection();
 
     // Basic Info
     const isEn = (data.is_en_main === true || data.is_en_main === 'true');
@@ -289,6 +355,36 @@ function setContent(data, password) {
     fillWhenReady();
 }
 
+/** 新しいパスワードの欄を空にし、編集のときだけ出す。控えを読み込んで新規登録に切り替わったときも、ここで消える */
+function resetPasswordSection() {
+    const isTemporary = !!formState.tempPassword;
+    const show = (id, on, display = 'block') => { document.getElementById(id).style.display = on ? display : 'none'; };
+    ['new-password', 'new-password-confirm'].forEach(id => { document.getElementById(id).value = ''; });
+    show('new-password-section', !!currentEditId);
+    show('temp-password-notice', isTemporary);
+    show('req-new-password', isTemporary, 'inline-block');
+    show('any-new-password', !isTemporary, 'inline-block');
+    document.getElementById('new-password-hint').textContent = isTemporary
+        ? '※仮のパスワードで入っているため、新しいパスワードを決めるまで保存できません。'
+        : '※変えるときだけ入れてください。空のままなら、今のパスワードは変わりません。';
+    document.getElementById('password-hint').textContent = currentEditId
+        ? `※${isTemporary ? '仮' : '今'}のパスワードが入っています。変えるときは、この欄ではなく、下の「新しいパスワード」に入れてください。`
+        : '※後でデータを編集・削除する際に必要になります。';
+}
+
+/** 仮のパスワードのまま送ろうとしているか。欄を元のパスワードなどに書き換えたときは、普通のパスワードとして送る */
+function isUsingTempPassword() {
+    return !!formState.tempPassword && document.getElementById('password').value === formState.tempPassword;
+}
+
+/** 新しいパスワードの欄に問題があれば、伝える文を返す。無ければ空 */
+function checkNewPassword(newPassword) {
+    if (newPassword !== document.getElementById('new-password-confirm').value) return NEW_PASSWORD_TEXTS.mismatch;
+    if (!isUsingTempPassword()) return '';
+    if (!newPassword) return NEW_PASSWORD_TEXTS.required;
+    return newPassword === formState.tempPassword ? NEW_PASSWORD_TEXTS.same : '';
+}
+
 /**
  * 必要なものがすべてそろっていれば、項目とタグの入力欄を作り、保存できるようにする
  */
@@ -301,7 +397,7 @@ function fillWhenReady() {
     if (hasDefs && hasContent) {
         const content = formState.content || {};
         renderForm(document.getElementById('dynamic-fields'), formState.defs, content);
-        renderTagSection(document.getElementById('tag-container'), formState.tagDefs, content.tags_json);
+        renderTagSection(document.getElementById('tag-container'), formState.tagDefs, content.tags_json, !!currentEditId);
         formState.filled = true;
     }
     updateSubmitButton();
@@ -432,81 +528,6 @@ function addFreeItem(container, item) {
     container.appendChild(row);
 }
 
-/**
- * タグの入力欄を作る。一覧に無いタグも、チェックの付いた選択肢として出す
- */
-function renderTagSection(container, defs, tagsJson) {
-    container.replaceChildren();
-    const current = isPlainObject(tagsJson) ? tagsJson : {};
-
-    const colIds = [...defs.keys()];
-    Object.keys(current).forEach(colId => {
-        // 一覧から分類ごと外れたタグ
-        if (!defs.has(colId) && currentTagNames(current, colId).length > 0) colIds.push(colId);
-    });
-
-    colIds.forEach(colId => {
-        const cat = defs.get(colId);
-        const items = cat ? cat.items : [];
-        const names = currentTagNames(current, colId);
-
-        const wrapper = createElement('div', 'tag-category-group');
-        wrapper.style.marginBottom = '15px';
-        wrapper.dataset.colId = colId; // Store ID for collection
-        originals.set(wrapper, names);
-
-        const title = createElement('h4', 'tag-cat-title', cat ? cat.title : `一覧に無い分類（${colId}）`);
-        title.style.fontSize = '0.95rem';
-        title.style.marginBottom = '5px';
-        title.style.borderBottom = '1px solid #eee';
-        wrapper.appendChild(title);
-
-        const chipsContainer = createElement('div', 'tag-chips-select-area');
-        chipsContainer.style.display = 'flex';
-        chipsContainer.style.flexWrap = 'wrap';
-        chipsContainer.style.gap = '8px';
-
-        new Set([...items, ...names]).forEach(tagName => {
-            const label = createElement('label', 'tag-select-chip');
-            const chk = createElement('input');
-            chk.type = 'checkbox';
-            chk.value = tagName;
-            chk.checked = names.includes(tagName);
-            chk.style.marginRight = '4px';
-            label.append(chk, tagName);
-            if (!items.includes(tagName)) label.appendChild(createElement('span', 'badge-unlisted', '一覧に無いタグ'));
-            chipsContainer.appendChild(label);
-        });
-        wrapper.appendChild(chipsContainer);
-
-        // Free Input (For is_fixed: false)
-        if (cat && !cat.isFixed) {
-            const freeInputDiv = createElement('div', 'tag-free-input-area');
-            freeInputDiv.style.marginTop = '8px';
-
-            const ta = createElement('textarea', 'form-control');
-            ta.placeholder = "追加したいタグを入力 (改行区切り)";
-            ta.style.width = '100%';
-            ta.style.fontSize = '0.9rem';
-            ta.rows = 2;
-
-            freeInputDiv.appendChild(ta);
-            wrapper.appendChild(freeInputDiv);
-        }
-
-        container.appendChild(wrapper);
-    });
-}
-
-/** 今付いているタグの名前（付いている順） */
-function currentTagNames(tagsJson, colId) {
-    const list = Array.isArray(tagsJson[colId]) ? tagsJson[colId] : [];
-    return list
-        .map(tag => (isPlainObject(tag) ? tag.name : tag))
-        .filter(name => name !== undefined && name !== null && name !== '')
-        .map(String);
-}
-
 /* --- バリデーション --- */
 
 /**
@@ -554,27 +575,6 @@ function collectFields() {
     return result;
 }
 
-/** 選ばれたタグを集める。元から付いていたものは、元の順のまま先に並べる */
-function collectTags() {
-    const validTags = {}; // { cat_001: [ {name: "A", type: "owner"} ] }
-
-    document.querySelectorAll('#tag-container .tag-category-group').forEach(group => {
-        const checked = [...group.querySelectorAll('input[type="checkbox"]:checked')].map(chk => chk.value);
-        const names = originals.get(group).filter(name => checked.includes(name));
-        const add = name => { if (name && !names.includes(name)) names.push(name); };
-
-        checked.forEach(add);
-        const ta = group.querySelector('textarea');
-        if (ta) ta.value.split('\n').forEach(line => add(line.trim()));
-
-        if (names.length > 0) {
-            validTags[group.dataset.colId] = names.map(name => ({ name: name, type: 'owner' }));
-        }
-    });
-
-    return validTags;
-}
-
 /**
  * 送信処理
  */
@@ -598,7 +598,16 @@ async function handleSubmit(e) {
 
     if (!password) { alert('編集用パスワードは必須です。'); return; }
 
+    const newPassword = editId ? document.getElementById('new-password').value : '';
+    const passwordProblem = editId ? checkNewPassword(newPassword) : '';
+    if (passwordProblem) {
+        showNotice(passwordProblem);
+        document.getElementById('new-password').focus();
+        return;
+    }
+
     // 2. Data Construction (Flattened for GAS)
+    const tags = collectTags();
     const payload = {
         id: editId || undefined, // Add ID if updating
         // Basic Info
@@ -610,9 +619,13 @@ async function handleSubmit(e) {
         image_url: value('image_url'),
         password: password,
         is_tag_locked: document.querySelector('input[name="is_tag_locked"]').checked,
-        tags_json: collectTags(),
         ...collectFields()
     };
+    // 控えには、保存した後のタグの全体を入れる。編集で送るのは変わった分だけ
+    const backup = { ...payload, tags_json: tags.tagsJson };
+    if (!editId) payload.tags_json = tags.tagsJson;
+    else if (tags.changes) payload.tag_changes = tags.changes;
+    if (newPassword) payload.new_password = newPassword;
 
     // 3. Send
     const action = editId ? 'update' : 'register';
@@ -621,10 +634,19 @@ async function handleSubmit(e) {
     updateSubmitButton();
 
     try {
-        await requestAPI(action, payload);
+        await requestAPI(action, payload, SAVE_TIME_LIMIT);
+        formState.finished = true;
     } catch (err) {
         console.error(err);
-        showNotice(failureText(err, action));
+        let text = failureText(err, action);
+        if (editId && !REFUSED_REASONS.includes(err.reason) && rememberDoubtfulTags(tags.changes)) {
+            text += 'ゲストタグの承認と削除は、もう反映されていることがあります。その場合は、「そのまま」に選び直しても元に戻りません。';
+        }
+        if (newPassword && !REFUSED_REASONS.includes(err.reason)) {
+            formState.passwordDoubt = true;
+            text += 'パスワードは、もう新しいものに変わっていることがあります。';
+        }
+        showNotice(text, { apply: err.reason === 'tempExpired' });
         return;
     } finally {
         formState.sending = false;
@@ -639,17 +661,105 @@ async function handleSubmit(e) {
     // Update Message for Edit
     if (editId) {
         successView.querySelector('h2').textContent = '🎉 更新完了';
-        successView.querySelector('p').textContent = 'キャラクター情報の更新が完了しました。';
+        successView.querySelector('p').textContent = 'キャラクター情報の更新が完了しました。'
+            + (newPassword ? 'パスワードも変わりました。次からは、新しいパスワードを使ってください。' : '');
     }
 
     const dlBtn = document.getElementById('btn-download-json');
-    dlBtn.onclick = () => downloadJSON(payload, `backup_${new Date().getTime()}.json`);
+    dlBtn.onclick = () => downloadJSON(backup, `backup_${new Date().getTime()}.json`);
+}
+
+/* --- 削除 --- */
+
+function setupDelete() {
+    const dialog = document.getElementById('delete-dialog');
+    document.getElementById('btn-open-delete').addEventListener('click', openDeleteDialog);
+    document.getElementById('btn-cancel-delete').addEventListener('click', () => dialog.close());
+    document.getElementById('btn-confirm-delete').addEventListener('click', deleteCurrentCharacter);
+    dialog.addEventListener('click', e => {
+        if (e.target === dialog && !formState.sending) dialog.close();
+    });
+    dialog.addEventListener('cancel', e => {
+        if (formState.sending) e.preventDefault();
+    });
+    dialog.addEventListener('close', () => {
+        // Esc を続けて押すと、送っている間でも閉じるブラウザがある。結果を伝える場所が無くならないよう開き直す
+        if (formState.sending) dialog.showModal();
+        else UI.unlockScroll();
+    });
+}
+
+/** 保存済みの名前。入力欄で書き換えた途中の名前ではない */
+function savedName() {
+    const saved = formState.content || {};
+    return String(saved.name || saved.name_kana || saved.name_en || '');
+}
+
+function openDeleteDialog() {
+    if (!currentEditId || !canSave()) return;
+    if (isUsingTempPassword()) {
+        showNotice(NEW_PASSWORD_TEXTS.delete);
+        document.getElementById('form-notice').scrollIntoView({ block: 'center' });
+        return;
+    }
+    document.getElementById('delete-target-name').textContent = savedName();
+    showDeleteNotice('');
+    UI.lockScroll();
+    document.getElementById('delete-dialog').showModal();
+}
+
+/** 確かめの画面の中に知らせを出す。空なら消す */
+function showDeleteNotice(text, { checkList = false, apply = false } = {}) {
+    document.getElementById('delete-notice-text').textContent = text;
+    document.getElementById('delete-check-link').style.display = checkList ? 'inline-block' : 'none';
+    document.getElementById('delete-apply-link').style.display = apply ? 'inline-block' : 'none';
+    document.getElementById('delete-notice').style.display = text ? 'block' : 'none';
+}
+
+async function deleteCurrentCharacter() {
+    if (!currentEditId || !canSave()) return;
+
+    const password = document.getElementById('password').value;
+    if (!password) {
+        showDeleteNotice('編集用パスワードが空です。「やめる」で戻り、パスワードを入れてから、もう一度お試しください。');
+        return;
+    }
+
+    const name = savedName();
+    const buttons = ['btn-cancel-delete', 'btn-confirm-delete'].map(id => document.getElementById(id));
+    const setSending = on => {
+        formState.sending = on;
+        buttons.forEach(btn => { btn.disabled = on; });
+        buttons[1].textContent = on ? '削除しています...' : '削除する';
+        updateSubmitButton();
+    };
+
+    showDeleteNotice('');
+    setSending(true);
+    try {
+        await requestAPI('deleteCharacter', { id: currentEditId, password: password }, SAVE_TIME_LIMIT);
+        formState.finished = true;
+    } catch (err) {
+        console.error(err);
+        showDeleteNotice(failureText(err, 'delete'), { checkList: err.reason === 'network', apply: err.reason === 'tempExpired' });
+        return;
+    } finally {
+        setSending(false);
+    }
+
+    document.getElementById('delete-dialog').close();
+    ['register-form', 'import-card'].forEach(id => { document.getElementById(id).style.display = 'none'; });
+    document.getElementById('deleted-name').textContent = name;
+    const doneView = document.getElementById('delete-done-view');
+    doneView.style.display = 'block';
+    doneView.focus();
+    window.scrollTo(0, 0);
 }
 
 function downloadJSON(data, filename) {
     // Security: Remove password before download
     const safeData = JSON.parse(JSON.stringify(data));
-    if (safeData.password) delete safeData.password;
+    ['password', 'new_password'].forEach(key => { delete safeData[key]; });
     if (safeData.basic && safeData.basic.password) delete safeData.basic.password;
 
     // Remove empty ID if undefined
@@ -740,199 +850,4 @@ function handleFileSelect(e) {
         }
     };
     reader.readAsText(file);
-}
-
-/* --- Inquiry / Resolve Logic --- */
-
-function setupInquiry() {
-    // Phase 1: Inquiry (Forgot Password)
-    const forgotLink = document.getElementById('link-forgot-pass');
-    const inquiryModal = document.getElementById('inquiry-modal');
-
-    if (forgotLink) {
-        forgotLink.addEventListener('click', (e) => {
-            e.preventDefault();
-            document.getElementById('auth-modal').style.display = 'none'; // Close Auth
-            // Keep scroll locked (overflow hidden) as we transition to another modal
-            inquiryModal.style.display = 'flex';
-        });
-    }
-
-    const sendInqBtn = document.getElementById('btn-send-inquiry');
-    if (sendInqBtn) sendInqBtn.addEventListener('click', sendInquiry);
-
-    // Phase 2: Resolve (Report Completion)
-    const openResolveBtn = document.getElementById('btn-open-resolve');
-    const resolveModal = document.getElementById('resolve-modal');
-
-    if (openResolveBtn) {
-        openResolveBtn.addEventListener('click', () => {
-            resolveModal.style.display = 'flex';
-            UI.lockScroll();
-        });
-    }
-
-    // Generic Close Logic
-    const handleClose = (e) => {
-        if (e && e.preventDefault) e.preventDefault();
-
-        let closingInquiry = false;
-        if (inquiryModal && inquiryModal.style.display === 'flex') closingInquiry = true;
-
-        if (inquiryModal) inquiryModal.style.display = 'none';
-        if (resolveModal) resolveModal.style.display = 'none';
-        UI.unlockScroll(); // Unlock Scroll!
-
-        // Fix 09-4: If in Edit Mode and closing Inquiry, redirect to New Entry mode
-        // Only if we were strictly closing the inquiry modal? 
-        // Logic says "If in Edit Mode and closing Inquiry".
-        if (currentEditId && closingInquiry) {
-            if (window.confirm('編集モードを終了して新規登録画面に戻りますか？\n(バックアップからの復元を行う場合は「OK」を押してください)')) {
-                window.location.href = 'register.html';
-                return;
-            }
-        }
-
-        // Reset Inquiry Modal State
-        const resArea = document.getElementById('inquiry-result');
-        if (resArea) resArea.style.display = 'none';
-        const formArea = document.getElementById('inquiry-form-area');
-        if (formArea) formArea.style.display = 'block';
-
-        // Restore btn visibility
-        const submitBtn = document.getElementById('btn-send-inquiry');
-        if (submitBtn) submitBtn.style.display = 'inline-block';
-    };
-
-    // Replace manual listeners with UI util + Shared Loop for others if needed
-    // But since logic is specific, we can use the helper with handleClose
-    UI.setupModalClosers('inquiry-modal', handleClose);
-    UI.setupModalClosers('resolve-modal', handleClose);
-
-    // Also keep the manual trigger for buttons outside the modal if any? 
-    // .close-modal-trigger is actually inside the modals usually.
-    // UI.setupModalClosers handles .close-modal-trigger now. 
-    // So we don't need the manual loop below.
-
-    // Legacy support if there are buttons OUTSIDE the modal that trigger close?
-    // "close-modal-trigger" is usually inside.
-    // Let's comment out or remove the old loop.
-
-}
-
-function renderInquiryResult(modal, id) {
-    let resDiv = document.getElementById('inquiry-result');
-    let formDiv = document.getElementById('inquiry-form-area');
-
-    // Create container if missing (First time setup)
-    if (!resDiv) {
-        // Wrap existing form elements
-        const bodyContent = modal.querySelector('.modal-body-content') || modal.querySelector('div[style="padding: 20px;"]');
-        if (bodyContent) {
-            bodyContent.id = 'inquiry-form-area';
-            formDiv = bodyContent;
-        }
-
-        // Create Result Div
-        resDiv = document.createElement('div');
-        resDiv.id = 'inquiry-result';
-        resDiv.style.display = 'none';
-        resDiv.style.padding = '20px';
-        resDiv.style.textAlign = 'center';
-
-        // Insert after header, before footer
-        const header = modal.querySelector('.modal-header-area');
-        header.parentNode.insertBefore(resDiv, header.nextSibling);
-    }
-
-    // Update Content with explicit "Go to New Entry" button
-    resDiv.innerHTML = `
-        <p style="color: green; font-weight: bold; margin-bottom: 10px;">問い合わせを送信しました。</p>
-        <p>以下のIDを必ず控えてください。</p>
-        <input type="text" readonly class="form-control" style="text-align: center; font-size: 1.2rem; margin: 10px 0;">
-        <p style="font-size: 0.9rem; color: #666; mb-3">解決報告時にこのIDが必要になります。</p>
-        <div style="margin-top: 20px;">
-             <button class="btn btn-primary" onclick="window.location.href='register.html'">編集を終了して新規登録へ</button>
-        </div>
-    `;
-    resDiv.querySelector('input').value = id; // サーバーから返った文字なので、HTML に埋め込まない
-
-    // Toggle
-    if (formDiv) formDiv.style.display = 'none';
-    resDiv.style.display = 'block';
-
-    // Hide Submit Button (the one in footer)
-    const submitBtn = modal.querySelector('#btn-send-inquiry');
-    if (submitBtn) submitBtn.style.display = 'none';
-}
-
-async function sendInquiry() {
-    const message = document.getElementById('inquiry-message').value;
-    if (!message) { alert('メッセージを入力してください。'); return; }
-
-    try {
-        const btn = document.getElementById('btn-send-inquiry');
-        btn.disabled = true;
-        btn.textContent = '送信中...';
-
-        const payload = {
-            char_id: currentEditId || 'unknown',
-            message: message
-        };
-
-        const res = await callAPI('sendInquiry', payload);
-
-        if (res.status === 'success') {
-            const id = res.inquiry_id || 'REQ_UNKNOWN';
-            const modal = document.getElementById('inquiry-modal');
-            renderInquiryResult(modal, id);
-        } else {
-            throw new Error(res.message);
-        }
-    } catch (e) {
-        // Mock Success for UI check
-        // console.warn('Inquiry Mock:', e);
-        const modal = document.getElementById('inquiry-modal');
-        renderInquiryResult(modal, 'REQ_MOCK_12345');
-    } finally {
-        const btn = document.getElementById('btn-send-inquiry');
-        btn.disabled = false;
-        btn.textContent = '問い合わせを送信';
-    }
-}
-
-async function sendInquiryResolve() {
-    const inqId = document.getElementById('resolve-inquiry-id').value;
-    const message = document.getElementById('resolve-message').value;
-
-    if (!inqId) { alert('問い合わせIDは必須です。'); return; }
-
-    try {
-        const btn = document.getElementById('btn-send-resolve');
-        btn.disabled = true;
-        btn.textContent = '送信中...';
-
-        const payload = {
-            inquiry_id: inqId,
-            message: message
-        };
-
-        const res = await callAPI('resolveInquiry', payload);
-
-        if (res.status === 'success') {
-            alert('解決報告を送信しました。管理者が確認後、旧データをマージします。');
-            document.getElementById('resolve-modal').style.display = 'none';
-        } else {
-            throw new Error(res.message);
-        }
-    } catch (e) {
-        // console.warn('Resolve failed (Check GAS Backend):', e);
-        // Fake success
-        alert('解決報告を送信しました (Mock Success)。\n(バックエンド未実装のためモック応答です)');
-        document.getElementById('resolve-modal').style.display = 'none';
-    } finally {
-        const btn = document.getElementById('btn-send-resolve');
-        btn.disabled = false;
-        btn.textContent = '解決を報告する';
-    }
 }

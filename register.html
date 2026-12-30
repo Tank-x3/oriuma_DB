@@ -17,6 +17,7 @@
     <script src="js/utils.js"></script>
     <script src="js/ui-utils.js"></script>
     <script src="js/main.js"></script>
+    <script src="js/register-tags.js" defer></script>
     <script src="js/register.js" defer></script>
 </head>
 
@@ -37,7 +38,14 @@
         </header>
 
         <main>
-            <div class="form-card" style="margin-bottom: 2rem;">
+            <!-- 仮のパスワードで入ったときだけ出す -->
+            <div id="temp-password-notice" class="form-notice temp-password-notice" role="alert" style="display: none;">
+                <p>仮のパスワードで入っています。新しいパスワードを決めて保存してください。</p>
+                <p>決めるまで、保存も削除もできません。</p>
+                <button id="btn-go-new-password" type="button" class="btn btn-secondary">新しいパスワードの欄へ</button>
+            </div>
+
+            <div id="import-card" class="form-card" style="margin-bottom: 2rem;">
                 <h3>📤 バックアップから復元 (再登録)</h3>
                 <p class="description-text">JSONファイルを読み込んで自動入力します。リネームされ、パスワードはリセットされます。</p>
                 <input type="file" id="import-json" accept=".json" class="form-control" style="margin-top: 10px;">
@@ -125,12 +133,29 @@
                     <label for="password">編集用パスワード <span class="badge-required">必須</span></label>
                     <input type="password" id="password" name="password" required placeholder="半角英数推奨"
                         autocomplete="new-password">
-                    <p class="hint">※後でデータを編集・削除する際に必要になります。</p>
+                    <p id="password-hint" class="hint">※後でデータを編集・削除する際に必要になります。</p>
+                </div>
+
+                <!-- 新しいパスワード。編集のときだけ出す -->
+                <div id="new-password-section" style="display: none;">
+                    <div class="form-group">
+                        <label for="new-password">新しいパスワード <span id="req-new-password" class="badge-required"
+                                style="display:none">必須</span><span id="any-new-password" class="badge-any">任意</span></label>
+                        <input type="password" id="new-password" autocomplete="new-password"
+                            aria-describedby="new-password-hint">
+                        <p id="new-password-hint" class="hint"></p>
+                    </div>
+                    <div class="form-group">
+                        <label for="new-password-confirm">新しいパスワード（確認）</label>
+                        <input type="password" id="new-password-confirm" autocomplete="new-password">
+                        <p class="hint">※打ち間違いを防ぐため、同じものをもう一度入れてください。</p>
+                    </div>
                 </div>
 
                 <!-- 読み込み・保存の失敗の知らせ -->
                 <div id="form-notice" class="form-notice" role="alert" style="display: none;">
                     <p id="form-notice-text"></p>
+                    <a id="form-apply-link" href="https://tank-x3.github.io/ContactForm/contact.html?category=%E4%BD%BF%E3%81%84%E6%96%B9%E7%AD%89%E3%81%AE%E8%B3%AA%E5%95%8F&amp;tool=%E3%82%AA%E3%83%AA%E3%82%A6%E3%83%9EDB&amp;template=password" target="_blank" rel="noopener noreferrer" style="display: none;">フォームで申し出る</a>
                     <button id="btn-reload-defs" type="button" class="btn btn-secondary">もう一度読み込む</button>
                 </div>
 
@@ -142,6 +167,46 @@
 
             </form>
 
+            <!-- 削除。編集画面で、今の内容を入力欄に出し終えてから出す。押し間違えないよう、入力欄の枠の外に離して置く -->
+            <section id="delete-section" class="form-card delete-section" style="display: none;">
+                <h3>キャラの削除</h3>
+                <p class="description-text">このキャラを、一覧と詳細に出ないようにします。</p>
+                <button id="btn-open-delete" type="button" class="btn btn-danger-outline">このキャラを削除する</button>
+            </section>
+
+            <dialog id="delete-dialog" class="delete-dialog" aria-labelledby="delete-dialog-title">
+                <h3 id="delete-dialog-title">このキャラを削除しますか？</h3>
+                <p id="delete-target-name" class="delete-target-name"></p>
+                <ul>
+                    <li>一覧と詳細に出なくなります</li>
+                    <li>保存していない変更は残りません</li>
+                    <li>自分では元に戻せません（管理者に申し出れば、元に戻せます）</li>
+                </ul>
+                <div id="delete-notice" class="form-notice" role="alert" style="display: none;">
+                    <p id="delete-notice-text"></p>
+                    <a id="delete-apply-link" href="https://tank-x3.github.io/ContactForm/contact.html?category=%E4%BD%BF%E3%81%84%E6%96%B9%E7%AD%89%E3%81%AE%E8%B3%AA%E5%95%8F&amp;tool=%E3%82%AA%E3%83%AA%E3%82%A6%E3%83%9EDB&amp;template=password" target="_blank" rel="noopener noreferrer" style="display: none;">フォームで申し出る</a>
+                    <a id="delete-check-link" href="list.html" target="_blank" rel="noopener">一覧を別のタブで開く</a>
+                </div>
+                <div class="delete-dialog-actions">
+                    <button id="btn-cancel-delete" type="button" class="btn btn-secondary" autofocus>やめる</button>
+                    <button id="btn-confirm-delete" type="button" class="btn btn-danger">削除する</button>
+                </div>
+            </dialog>
+
+            <div id="delete-done-view" style="display: none;" class="form-card text-center" tabindex="-1">
+                <h2>削除しました</h2>
+                <p id="deleted-name" class="delete-target-name"></p>
+                <p>このキャラは、一覧と詳細に出なくなりました。</p>
+                <p>データは残っています。元に戻したいときは、問い合わせフォームから管理者に申し出てください。</p>
+                <p class="description-text">フォームには、ツール名（オリウマDB）・キャラの名前・元に戻したいことを書いてください。</p>
+                <div class="mt-4">
+                    <a href="https://tank-x3.github.io/ContactForm/" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">問い合わせフォームを開く</a>
+                </div>
+                <div class="mt-4">
+                    <a href="list.html" class="btn-link">一覧へ戻る</a>
+                </div>
+            </div>
+
             <div id="success-view" style="display: none;" class="form-card text-center">
                 <h2 style="color: var(--primary-dark); margin-bottom: 1rem;">🎉 登録完了</h2>
                 <p>キャラクターの登録が完了しました。</p>
@@ -151,13 +216,6 @@
                     <button id="btn-download-json" type="button" class="btn btn-primary">📥 バックアップを保存</button>
                 </div>
 
-                <!-- Resolve Report Button -->
-                <div class="mt-4" style="border-top: 1px dashed #ccc; padding-top: 15px;">
-                    <button id="btn-open-resolve" class="btn btn-secondary" style="font-size: 0.9rem;">🛠
-                        問い合わせ対応の完了報告</button>
-                    <p class="description-text" style="font-size: 0.8rem; margin-top: 5px;">※パスワード忘れ等の対応で再登録を行った場合はこちら
-                    </p>
-                </div>
                 <div class="mt-4">
                     <a href="index.html" class="btn-link">トップへ戻る</a>
                 </div>
@@ -175,9 +233,10 @@
                             style="width: 80%; padding: 10px; margin-bottom: 10px;">
                         <p id="auth-error" class="error-text"
                             style="display:none; color: var(--accent-color); font-weight: bold;">パスワードが違います</p>
+                        <a id="auth-apply-link" href="https://tank-x3.github.io/ContactForm/contact.html?category=%E4%BD%BF%E3%81%84%E6%96%B9%E7%AD%89%E3%81%AE%E8%B3%AA%E5%95%8F&amp;tool=%E3%82%AA%E3%83%AA%E3%82%A6%E3%83%9EDB&amp;template=password" target="_blank" rel="noopener noreferrer" style="display: none;">フォームで申し出る</a>
 
                         <div style="margin-top: 15px;">
-                            <a href="#" id="link-forgot-pass"
+                            <a id="link-forgot-pass" href="https://tank-x3.github.io/ContactForm/contact.html?category=%E4%BD%BF%E3%81%84%E6%96%B9%E7%AD%89%E3%81%AE%E8%B3%AA%E5%95%8F&amp;tool=%E3%82%AA%E3%83%AA%E3%82%A6%E3%83%9EDB&amp;template=password" target="_blank" rel="noopener noreferrer"
                                 style="font-size: 0.9rem; color: #888;">パスワードを忘れた場合はこちら</a>
                         </div>
                     </div>
@@ -185,51 +244,6 @@
                         <button id="btn-auth-submit" class="btn btn-primary">認証する</button>
                         <br>
                         <a href="list.html" class="btn-link">キャンセルして戻る</a>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Inquiry Modal (Phase 1) -->
-            <div id="inquiry-modal" class="modal-overlay" style="display: none;">
-                <div class="modal-content fade-in-up" style="max-width: 500px; margin: auto;">
-                    <div class="modal-header-area" style="padding: 20px; border-bottom: 1px solid #eee;">
-                        <h3>🆘 管理者に問い合わせる</h3>
-                    </div>
-                    <div style="padding: 20px;">
-                        <p>パスワード忘れ等の理由で編集できない場合、管理者にリセットを依頼できます。</p>
-                        <textarea id="inquiry-message" class="form-control" rows="4"
-                            placeholder="状況を詳しく書いてください (例: パスワードを忘れました。)"
-                            style="width: 100%; margin-top: 10px;"></textarea>
-                    </div>
-                    <div class="modal-footer text-center">
-                        <button id="btn-send-inquiry" class="btn btn-primary">問い合わせを送信</button>
-                        <a href="#" class="btn-link close-modal-trigger">閉じる</a>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Resolve Modal (Phase 2) -->
-            <div id="resolve-modal" class="modal-overlay" style="display: none;">
-                <div class="modal-content fade-in-up" style="max-width: 500px; margin: auto;">
-                    <div class="modal-header-area" style="padding: 20px; border-bottom: 1px solid #eee;">
-                        <h3>🛠 解決報告 (データマージ依頼)</h3>
-                    </div>
-                    <div style="padding: 20px;">
-                        <p>発行された問い合わせIDを入力してください。管理者が確認し、古いデータをこの新しいデータに統合します。</p>
-                        <div class="form-group">
-                            <label>問い合わせID (必須)</label>
-                            <input type="text" id="resolve-inquiry-id" class="form-control"
-                                placeholder="例: req_123456789">
-                        </div>
-                        <div class="form-group">
-                            <label>メッセージ (任意)</label>
-                            <textarea id="resolve-message" class="form-control" rows="2"
-                                placeholder="補足事項があれば"></textarea>
-                        </div>
-                    </div>
-                    <div class="modal-footer text-center">
-                        <button id="btn-send-resolve" class="btn btn-primary">解決を報告する</button>
-                        <a href="#" class="btn-link close-modal-trigger">閉じる</a>
                     </div>
                 </div>
             </div>

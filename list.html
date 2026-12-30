@@ -60,6 +60,9 @@
                 <p>読み込み中...</p>
             </div>
 
+            <!-- タグの保存の後に、最新の内容を読み込めなかったときの知らせ -->
+            <div id="list-notice" class="form-notice" role="alert" style="display: none;"></div>
+
             <div id="character-grid" class="char-grid">
                 <!-- JS via callAPI('getList') -->
             </div>
@@ -89,21 +92,15 @@
     <!-- Guest Tag Edit Modal -->
     <div id="guest-tag-modal" class="modal-overlay" style="display: none; z-index: 2000;">
         <div class="modal-content fade-in-up" style="max-width: 500px;">
-            <div class="modal-header-area">
-                <h3>🏷️ タグ編集 (閲覧者用)</h3>
-            </div>
-            <div style="padding: 15px;">
-                <p style="font-size: 0.9rem; color: #666; margin-bottom: 10px;">
-                    どなたでもタグを追加・削除できます（ロックされたタグを除く）。
+            <h3 class="guest-tag-title">🏷️ タグ編集 (閲覧者用)</h3>
+            <div id="guest-tag-scroll">
+                <p class="guest-tag-help">
+                    どなたでもタグを付けたり外したりできます。👑 はオーナーが付けたタグで、外せません。
                 </p>
-                <div id="guest-tag-editor-container">
-                    <!-- JS injects tags here -->
-                </div>
-                <div class="form-group" style="margin-top: 15px;">
-                    <input type="text" id="guest-new-tag-input" class="form-control" placeholder="新しいタグを入力...">
-                    <button id="btn-add-guest-tag" class="btn btn-secondary btn-sm" style="margin-top: 5px;">追加</button>
-                </div>
+                <!-- 保存中は、fieldset ごと操作できなくする。中身は guest-tags.js が作る -->
+                <fieldset id="guest-tag-editor-container"></fieldset>
             </div>
+            <div id="guest-tag-notice" class="form-notice" role="alert" style="display: none;"></div>
             <div class="modal-footer text-center">
                 <button id="btn-save-guest-tags" class="btn btn-primary">保存する</button>
                 <button id="btn-cancel-guest-tags" class="btn btn-link">キャンセル</button>
@@ -122,6 +119,7 @@
     <script src="js/utils.js"></script>
     <script src="js/ui-utils.js"></script>
     <script src="js/main.js"></script>
+    <script src="js/guest-tags.js"></script>
     <script src="js/list.js"></script>
 
 </body>

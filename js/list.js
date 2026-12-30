@@ -5,12 +5,23 @@
 
 let allCharacters = []; // Global store for loaded characters
 let definitions = null;  // Global store for definitions
-let tagDefinitions = null; // Global store for tag definitions
+let tagDefinitions = null; // タグの分類の配列（シートの行の順）。読み込めるまで null
 let activeFilters = { tags: [] }; // Filter state
-let currentGuestTags = null; // Temp store for guest editing
+let currentModalCharId = null; // 詳細画面に出しているキャラ
+let listLoadCount = 0; // 読み込みの番号。後から始めた読み込みだけを使う
+
+/**
+ * 手元のタグが古くなったキャラ。ID → { state, saved }
+ *   state: 'saving' 保存中 / 'loading' 読み直し中 / 'failed' 読み直せなかった
+ *   saved: 保存できたと分かっているか
+ */
+const staleTags = new Map();
+
+const RELOAD_LIMIT = 15000; // 読み直しの返事を待つ上限（ミリ秒）。ふだんは 2〜3 秒で返る
 
 document.addEventListener('DOMContentLoaded', () => {
-    setupModalEvents(); // 登録が重ならないよう、ここで 1 回だけ呼ぶ（initList はタグの保存後にも動く）
+    setupModalEvents(); // 登録が重ならないよう、ここで 1 回だけ呼ぶ
+    setupGuestTagEvents();
     initList();
 });
 
@@ -22,55 +33,126 @@ async function initList() {
     fetchNews();
 
     try {
-        // Fetch ALL Data and Definitions
-        const [dataRes, defsRes, tagsRes] = await Promise.all([
-            callAPI('getAllData'),
-            callAPI('getDefs'),
-            callAPI('getTagsDefs')
-        ]);
-
-        // Process Definitions
-        if (defsRes && defsRes.status === 'success' && defsRes.defs) {
-            definitions = processDefs(defsRes.defs);
-        }
-
-        // Process Tag Definitions
-        if (tagsRes && tagsRes.status === 'success' && tagsRes.defs && Array.isArray(tagsRes.defs)) {
-            // Convert Array to Object based on col_id
-            tagDefinitions = {};
-            tagsRes.defs.forEach(row => {
-                if (row.col_id) {
-                    tagDefinitions[row.col_id] = {
-                        name: row.category_name,
-                        is_fixed: row.is_fixed,
-                        items: row.items // API returns 'items'
-                    };
-                }
-            });
-        } else {
-            console.warn('API getTagsDefs failed or empty.');
-            tagDefinitions = {}; // Empty fallback
-        }
-
-        // Render Search UI
-        renderSearchFilter(tagDefinitions);
-
-        // Process Data
-        if (dataRes && dataRes.status === 'success' && Array.isArray(dataRes.list)) {
-            allCharacters = dataRes.list;
-            applyFilter(); // Initial render with filter
-            loading.style.display = 'none';
-        } else {
-            throw new Error(dataRes.message || 'データの取得に失敗しました。');
-        }
-
+        await loadList();
     } catch (e) {
         console.error(e);
-        loading.style.display = 'none';
         const errorBox = createElement('div', 'error-msg text-center');
         errorBox.append(createElement('p', '', `エラーが発生しました: ${e.message}`));
         grid.replaceChildren(errorBox);
     }
+    loading.style.display = 'none';
+}
+
+/**
+ * キャラと、項目・タグの一覧を読み込んで表示する
+ * @returns {Promise<{isLatest: boolean, tagsLoaded?: boolean}>} isLatest が偽なら、後から始まった読み込みに任せて何もしていない
+ */
+async function loadList() {
+    const loadNo = ++listLoadCount;
+    let results;
+    try {
+        results = await Promise.all([
+            callAPI('getAllData'),
+            callAPI('getDefs'),
+            callAPI('getTagsDefs').catch(() => null) // タグの一覧だけ読めなくても、キャラは出す
+        ]);
+    } catch (e) {
+        if (loadNo !== listLoadCount) return { isLatest: false };
+        throw e;
+    }
+    if (loadNo !== listLoadCount) return { isLatest: false };
+    const [dataRes, defsRes, tagsRes] = results;
+
+    if (defsRes && defsRes.status === 'success' && defsRes.defs) {
+        definitions = processDefs(defsRes.defs);
+    }
+
+    const tagsLoaded = tagsRes?.status === 'success' && Array.isArray(tagsRes.defs);
+    if (tagsLoaded) tagDefinitions = processTagDefs(tagsRes.defs);
+    renderSearchFilter(tagDefinitions);
+
+    if (!dataRes || dataRes.status !== 'success' || !Array.isArray(dataRes.list)) {
+        throw new Error(dataRes?.message || 'データの取得に失敗しました。');
+    }
+    allCharacters = dataRes.list;
+    applyFilter(); // Initial render with filter
+    return { isLatest: true, tagsLoaded };
+}
+
+/** タグの一覧を、シートの行の順の配列にする */
+function processTagDefs(rows) {
+    return rows.filter(row => row.col_id).map(row => ({
+        colId: String(row.col_id),
+        name: String(row.category_name || row.col_id),
+        isFixed: !!row.is_fixed && String(row.is_fixed).toLowerCase() !== 'false', // サーバーと同じ見分け方
+        items: [...new Set((Array.isArray(row.items) ? row.items : []).map(String))]
+    }));
+}
+
+/* --- タグの保存の後の読み直し --- */
+
+function setTagsStale(id, state, saved = false) {
+    staleTags.set(id, { state, saved });
+    refreshDetailTags();
+}
+
+function clearTagsStale(id) {
+    staleTags.delete(id);
+    refreshDetailTags();
+}
+
+/** 読み直しが終わるまで、古くなったキャラのタグは出さない（renderTagsSection） */
+async function refreshList() {
+    showListNotice('');
+    staleTags.forEach(stale => { if (stale.state === 'failed') stale.state = 'loading'; });
+    refreshDetailTags();
+
+    let result = null;
+    for (let i = 0; i < 2 && !result; i++) { // 返事が来ないことがあるので、1 回だけ自動でやり直す
+        const loading = loadList();
+        const loadNo = listLoadCount;
+        try {
+            result = await withTimeLimit(loading, RELOAD_LIMIT);
+        } catch (e) {
+            console.error(e);
+            if (loadNo !== listLoadCount) return; // 後から始まった読み直しに任せる
+        }
+    }
+    if (!result) {
+        listLoadCount++; // 伝えた後に遅れて届いた結果は使わない
+        staleTags.forEach(stale => { if (stale.state === 'loading') stale.state = 'failed'; });
+        const isSaved = [...staleTags.values()].some(stale => stale.saved);
+        showListNotice(`${isSaved ? 'タグは保存できましたが、' : ''}最新の内容を読み込めませんでした。一覧とタグでの絞り込みは、前に読み込んだときの内容です。`);
+        refreshDetailTags();
+        return;
+    }
+    if (!result.isLatest) return;
+
+    staleTags.forEach((stale, id) => { if (stale.state === 'loading') staleTags.delete(id); });
+    if (!result.tagsLoaded) showListNotice('タグの一覧の最新の内容を読み込めませんでした。新しく付いたタグが、絞り込みの選択肢に出ないことがあります。');
+    refreshDetailTags();
+}
+
+/** 一覧の上に、読み込み直すボタンの付いた知らせを出す。空の文字で消す */
+function showListNotice(text) {
+    const notice = document.getElementById('list-notice');
+    notice.replaceChildren();
+    notice.style.display = text ? 'block' : 'none';
+    if (text) notice.append(createElement('p', '', text), createReloadButton());
+}
+
+function createReloadButton() {
+    const btn = createElement('button', 'btn btn-secondary btn-sm', '読み込み直す');
+    btn.onclick = refreshList;
+    return btn;
+}
+
+/** 詳細画面を開いていれば、タグの欄だけを今の状態に合わせる */
+function refreshDetailTags() {
+    if (document.getElementById('char-modal').style.display !== 'flex') return;
+    const char = allCharacters.find(c => c.id === currentModalCharId);
+    if (char) document.querySelector('#modal-body .detail-tags').replaceWith(renderTagsSection(char));
+    else closeModal(); // 読み直したら、いなくなっていた
 }
 
 async function fetchNews() {
@@ -166,71 +248,54 @@ function renderList(container, list) {
 
 /* --- Search Logic --- */
 
+/**
+ * 絞り込みの選択欄を作る。読み直しで作り直すときも、選んだ条件の印を残す
+ * @param {Array|null} defs タグの分類。null は読み込めなかったとき
+ */
 function renderSearchFilter(defs) {
     const container = document.getElementById('search-tags-container');
     const loading = document.getElementById('search-tags-loading');
     if (loading) loading.style.display = 'none';
     if (!container) return;
 
-    container.innerHTML = '';
+    const keyOf = (catId, name) => JSON.stringify([catId, name]);
+    const selected = new Map(); // 選んでいた条件
+    container.querySelectorAll('input[type="checkbox"]:checked').forEach(c => {
+        selected.set(keyOf(c.dataset.catId, c.value), { catId: c.dataset.catId, name: c.value });
+    });
 
-    Object.keys(defs).forEach(catId => {
-        const cat = defs[catId];
+    container.innerHTML = '';
+    if (!defs) {
+        container.append(createElement('p', 'form-notice', 'タグの一覧を読み込めなかったため、絞り込みを使えません。ページを読み込み直してください。'));
+    }
+
+    const addGroup = (titleText, chips) => {
         const group = document.createElement('div');
         group.className = 'search-tag-group';
         group.style.marginBottom = '10px';
 
         const title = document.createElement('h5');
-        title.textContent = cat.name;
+        title.textContent = titleText;
         title.style.margin = '0 0 5px 0';
         title.style.fontSize = '0.9rem';
-        group.appendChild(title);
 
         const chipsArea = document.createElement('div');
         chipsArea.style.display = 'flex';
         chipsArea.style.flexWrap = 'wrap';
         chipsArea.style.gap = '5px';
+        chips.forEach(({ catId, name }) => {
+            const key = keyOf(catId, name);
+            chipsArea.append(createSearchChip(catId, name, selected.has(key)));
+            selected.delete(key);
+        });
 
-        // Combine fixed tags and any tags found in actual data? 
-        // For simple search, just use defined tags.
-        if (cat.items) {
-            cat.items.forEach(tName => {
-                const label = document.createElement('label');
-                label.className = 'search-tag-chip';
-                // Inline basic style, move to CSS later
-                label.style.border = '1px solid #ccc';
-                label.style.borderRadius = '12px';
-                label.style.padding = '2px 8px';
-                label.style.fontSize = '0.85rem';
-                label.style.cursor = 'pointer';
+        group.append(title, chipsArea);
+        container.append(group);
+    };
 
-                const chk = document.createElement('input');
-                chk.type = 'checkbox';
-                chk.value = tName;
-                chk.style.display = 'none'; // Hide native checkbox
-
-                // Toggle Logic
-                chk.onchange = () => {
-                    if (chk.checked) {
-                        label.style.backgroundColor = 'var(--primary-color, #eebf00)';
-                        label.style.color = '#fff';
-                        label.style.borderColor = 'transparent';
-                    } else {
-                        label.style.backgroundColor = 'transparent';
-                        label.style.color = 'inherit';
-                        label.style.borderColor = '#ccc';
-                    }
-                    updateFilters();
-                };
-
-                label.appendChild(chk);
-                label.appendChild(document.createTextNode(tName));
-                chipsArea.appendChild(label);
-            });
-        }
-        group.appendChild(chipsArea);
-        container.appendChild(group);
-    });
+    (defs || []).forEach(cat => addGroup(cat.name, cat.items.map(name => ({ catId: cat.colId, name }))));
+    // 選んだ後に一覧から外れたタグ。効いている条件が見えなくならないように残す
+    if (selected.size > 0) addGroup('一覧に無いタグ', [...selected.values()]);
 
     // Clear Button
     const btnClear = document.getElementById('btn-clear-search');
@@ -238,14 +303,44 @@ function renderSearchFilter(defs) {
         btnClear.onclick = () => {
             container.querySelectorAll('input[type="checkbox"]').forEach(c => {
                 c.checked = false;
-                // Trigger visual update
-                c.parentElement.style.backgroundColor = 'transparent';
-                c.parentElement.style.color = 'inherit';
-                c.parentElement.style.borderColor = '#ccc';
+                paintSearchChip(c);
             });
             updateFilters();
         };
     }
+}
+
+function createSearchChip(catId, name, isChecked) {
+    const label = document.createElement('label');
+    label.className = 'search-tag-chip';
+    // Inline basic style, move to CSS later
+    label.style.border = '1px solid #ccc';
+    label.style.borderRadius = '12px';
+    label.style.padding = '2px 8px';
+    label.style.fontSize = '0.85rem';
+    label.style.cursor = 'pointer';
+
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.value = name;
+    chk.dataset.catId = catId;
+    chk.checked = isChecked;
+    chk.style.display = 'none'; // Hide native checkbox
+    chk.onchange = () => {
+        paintSearchChip(chk);
+        updateFilters();
+    };
+
+    label.append(chk, name);
+    if (isChecked) paintSearchChip(chk);
+    return label;
+}
+
+function paintSearchChip(chk) {
+    const style = chk.parentElement.style;
+    style.backgroundColor = chk.checked ? 'var(--primary-color, #eebf00)' : 'transparent';
+    style.color = chk.checked ? '#fff' : 'inherit';
+    style.borderColor = chk.checked ? 'transparent' : '#ccc';
 }
 
 function updateFilters() {
@@ -270,7 +365,7 @@ function applyFilter() {
             // Flatten char tags
             const charTagNames = new Set();
             Object.values(char.tags_json).forEach(list => {
-                if (Array.isArray(list)) list.forEach(t => charTagNames.add(t.name));
+                if (Array.isArray(list)) list.forEach(t => charTagNames.add(String(t.name)));
             });
 
             // Check if ALL selected tags are present
@@ -301,22 +396,6 @@ function setupModalEvents() {
     }
 
     const guestModal = document.getElementById('guest-tag-modal');
-    const saveGuest = document.getElementById('btn-save-guest-tags');
-    const addGuest = document.getElementById('btn-add-guest-tag');
-
-    // Setup Guest Modal Closers (Overlays & Buttons if any)
-    UI.setupModalClosers('guest-tag-modal', closeGuestModal);
-    // Explicit cancel button in guest modal (id: btn-cancel-guest-tags)
-    const cancelGuest = document.getElementById('btn-cancel-guest-tags');
-    if (cancelGuest) cancelGuest.onclick = closeGuestModal;
-
-    if (saveGuest) saveGuest.onclick = submitGuestTags;
-    if (addGuest) addGuest.onclick = addGuestTagFromInput;
-
-    // Close on background click -> Handled by UI.setupModalClosers now?
-    // Wait, UI.setupModalClosers handles overlay click.
-    // So we can remove the manual overlay listener here.
-
     // Esc で、開いている方の画面を閉じる
     document.addEventListener('keydown', (e) => {
         if (e.key !== 'Escape') return;
@@ -424,8 +503,21 @@ function renderModalContent(data) {
  * 詳細画面のタグの欄を作る
  */
 function renderTagsSection(data) {
-    const section = createElement('div', 'detail-section');
+    const section = createElement('div', 'detail-section detail-tags');
     section.style.marginTop = '20px';
+    section.append(createElement('h3', '', '🏷️ タグ'));
+
+    // 手元のタグが古いと分かっている間は、タグも編集のボタンも出さない
+    const stale = staleTags.get(data.id);
+    if (stale) {
+        section.append(createElement('p', 'detail-tags-status', {
+            saving: 'タグを保存しています...',
+            loading: '最新のタグを読み込んでいます...',
+            failed: `${stale.saved ? 'タグは保存できましたが、' : ''}最新のタグを読み込めませんでした。`
+        }[stale.state]));
+        if (stale.state === 'failed') section.append(createReloadButton());
+        return section;
+    }
 
     const tagArea = createElement('div', 'tag-display-area');
     tagArea.style.marginBottom = '10px';
@@ -438,7 +530,7 @@ function renderTagsSection(data) {
         empty.style.fontSize = '0.9rem';
         tagArea.append(empty);
     }
-    section.append(createElement('h3', '', '🏷️ タグ'), tagArea);
+    section.append(tagArea);
 
     // Guest Edit Button
     if (data.is_tag_locked === true || data.is_tag_locked === 'true') {
@@ -459,190 +551,4 @@ function renderTagsSection(data) {
 function createTagChip(tag) {
     const isOwner = (tag.type === 'owner');
     return createElement('span', isOwner ? 'tag-chip owner' : 'tag-chip guest', `${isOwner ? '👑 ' : ''}${tag.name}`);
-}
-
-/* --- Guest Tag Editing --- */
-
-async function openGuestTagEditor(charId) {
-    const char = allCharacters.find(c => c.id === charId);
-    if (!char) return;
-
-    // Switch Modal
-    document.getElementById('char-modal').style.display = 'none';
-    const guestModal = document.getElementById('guest-tag-modal');
-    guestModal.style.display = 'flex';
-
-    // Load current tags (Deep copy to avoid mutating cache directly until save)
-    // We only care about Flat List for display, but we need structure for saving?
-    // Actually, Guest Edit usually deals with 'Free' tags or specific category?
-    // Requirement says: "Novel tags -> type: guest". "Owner tags -> lock info".
-    // We need to display ALL tags. Owner tags are locked.
-
-    currentGuestTags = {
-        id: charId,
-        tags: [] // Flattened array of {name, type, category?}
-    };
-
-    // Find the Free Category (is_fixed: false)
-    // We assume there is at least one, or we pick the first one that admits free text if multiple?
-    // Use tagDefinitions strictly.
-    let freeCatId = null;
-    if (tagDefinitions) {
-        // Find first is_fixed: false
-        const freeEntry = Object.entries(tagDefinitions).find(([k, v]) => {
-            return (v.is_fixed === false || v.is_fixed === 'false');
-        });
-        if (freeEntry) freeCatId = freeEntry[0];
-    }
-
-    // Store for saving later
-    currentGuestTags = {
-        id: charId,
-        freeCatId: freeCatId, // Target for NEW tags
-        tags: []
-    };
-
-    // Flatten existing tags for display
-    if (char.tags_json) {
-        Object.keys(char.tags_json).forEach(colId => {
-            char.tags_json[colId].forEach(t => {
-                currentGuestTags.tags.push({
-                    name: t.name,
-                    type: t.type || 'guest',
-                    colId: colId // Keep track of origin
-                });
-            });
-        });
-    }
-
-    renderGuestTagEditor();
-}
-
-function renderGuestTagEditor() {
-    const container = document.getElementById('guest-tag-editor-container');
-    container.innerHTML = '';
-
-    if (!currentGuestTags.tags.length) {
-        const empty = createElement('p', '', 'タグはありません');
-        empty.style.color = '#999';
-        container.append(empty);
-    }
-
-    const wrapper = document.createElement('div');
-    wrapper.style.display = 'flex';
-    wrapper.style.flexWrap = 'wrap';
-    wrapper.style.gap = '8px';
-
-    currentGuestTags.tags.forEach((t, idx) => {
-        const span = createTagChip(t);
-        span.style.paddingRight = '5px';
-
-        // Delete button (Only for guest tags)
-        if (t.type !== 'owner') {
-            const delBtn = createElement('span', 'tag-del-btn', ' ×');
-            delBtn.style.cursor = 'pointer';
-            delBtn.style.marginLeft = '5px';
-            delBtn.style.fontWeight = 'bold';
-            delBtn.onclick = () => {
-                currentGuestTags.tags.splice(idx, 1);
-                renderGuestTagEditor(); // Re-render
-            };
-            span.appendChild(delBtn);
-        }
-
-        wrapper.appendChild(span);
-    });
-
-    container.appendChild(wrapper);
-}
-
-function addGuestTagFromInput() {
-    const input = document.getElementById('guest-new-tag-input');
-    const val = input.value.trim();
-    if (!val) return;
-
-    // Check dupe
-    if (currentGuestTags.tags.some(t => t.name === val)) {
-        alert('既に同じタグがあります');
-        return;
-    }
-
-    // Add as Guest Tag
-    // Check for target category
-    if (!currentGuestTags.freeCatId) {
-        alert('自由タグカテゴリが見つからないため、追加できません。');
-        return;
-    }
-
-    currentGuestTags.tags.push({
-        name: val,
-        type: 'guest',
-        colId: currentGuestTags.freeCatId // Assign to the free category
-    });
-
-    input.value = '';
-    renderGuestTagEditor();
-}
-
-async function submitGuestTags() {
-    const btn = document.getElementById('btn-save-guest-tags');
-    btn.textContent = '保存中...';
-    btn.disabled = true;
-
-    try {
-        // Reconstruct JSON
-        // We need to merge edited tags back into the structure
-        // Actually, simpler logic:
-        // Guest tags are JUST strings and 'guest' type.
-        // We might just want to send the diff or the whole new guest list?
-        // API 'updateGuestTags' likely expects { id, tags_json } ?
-        // Or { id, added_tags, removed_tags }?
-        // Let's assume we send the FULL JSON state for simplicity, filtered to only what we changed.
-
-        // Re-bucket by category
-        // Re-bucket by category
-        const newTagsJson = {};
-
-        // 1. Re-distribute tags to their colIds
-        currentGuestTags.tags.forEach(t => {
-            const targetCol = t.colId || currentGuestTags.freeCatId; // Should always have colId
-            if (targetCol) {
-                if (!newTagsJson[targetCol]) newTagsJson[targetCol] = [];
-                newTagsJson[targetCol].push({ name: t.name, type: t.type });
-            }
-        });
-
-        const payload = {
-            id: currentGuestTags.id,
-            tags_json: newTagsJson
-        };
-
-        const res = await callAPI('updateGuestTags', payload);
-
-        if (res.status === 'success') {
-            alert('タグを更新しました！');
-            // Reload List (to refresh data) or update local cache
-            // Simple: Reload List
-            closeGuestModal();
-            initList();
-        } else {
-            throw new Error(res.message);
-        }
-    } catch (e) {
-        console.error(e);
-        alert('タグ更新に失敗しました: ' + e.message);
-    } finally {
-        btn.textContent = '保存する';
-        btn.disabled = false;
-    }
-}
-
-function closeGuestModal() {
-    document.getElementById('guest-tag-modal').style.display = 'none';
-    // Re-open char modal? Or just close all?
-    // Probably nicer to re-open char modal to see result, but we refreshed list...
-    // If we refreshed list, modal is gone.
-    // Let's just end here.
-    document.body.style.overflow = ''; // Ensure unlock just in case
-    UI.unlockScroll();
 }
