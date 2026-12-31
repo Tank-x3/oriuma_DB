@@ -550,19 +550,13 @@ function renderTagsSection(data) {
     tagArea.style.marginBottom = '10px';
     tagArea.append(...getProfileTags(data).map(createTagChip));
     if (!tagArea.hasChildNodes()) {
-        const empty = createElement('span', '', 'タグは設定されていません');
-        empty.style.color = '#999';
-        empty.style.fontSize = '0.9rem';
-        tagArea.append(empty);
+        tagArea.append(createElement('span', 'detail-tags-none', 'タグは設定されていません'));
     }
     section.append(tagArea);
 
     // Guest Edit Button
     if (data.is_tag_locked === true || data.is_tag_locked === 'true') {
-        const locked = createElement('p', '', '🔒 このキャラクターのタグ編集はロックされています');
-        locked.style.fontSize = '0.8rem';
-        locked.style.color = '#888';
-        section.append(locked);
+        section.append(createElement('p', 'detail-tags-locked', '🔒 このキャラクターのタグ編集はロックされています'));
     } else {
         const editBtn = createElement('button', 'btn btn-secondary btn-sm', '🏷️ タグを編集 (閲覧者用)');
         editBtn.onclick = () => openGuestTagEditor(data.id);

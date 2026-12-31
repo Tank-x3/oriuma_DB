@@ -15,6 +15,8 @@
     --green-fill-hover: #256628;
     --accent-color: #FF4081;
     --accent-hover: #F50057;
+    /* ピンクの文字だけに使う色。--accent-color は薄くて、明るい背景では文字が読みにくい */
+    --accent-text: #C2185B;
     --danger-color: #C62828;
     --danger-text: #C62828;
     --text-color: #333333;
@@ -39,6 +41,8 @@
 
     /* New Class Vars */
     --description-text: #666;
+    /* 控えめな灰色の文字 */
+    --muted-text: #666;
 }
 
 [data-theme="dark"] {
@@ -51,6 +55,7 @@
     --green-text-bright: var(--primary-color);
     --accent-color: #FF80AB;
     --accent-hover: #FF4081;
+    --accent-text: var(--accent-color);
     --danger-color: #C62828;
     --danger-text: #FF8A80;
     --text-color: #E0E0E0;
@@ -72,6 +77,7 @@
 
     /* Dark Mode Vars */
     --description-text: #aaa;
+    --muted-text: #888;
 }
 
 .description-text {
@@ -87,9 +93,13 @@
     color: #bbb;
 }
 
-[data-theme="dark"] .form-group input::placeholder,
+[data-theme="dark"] .form-group input::placeholder {
+    color: #aaa;
+}
+
+/* 複数行の欄は、暗い表示でも地が白い */
 [data-theme="dark"] textarea::placeholder {
-    color: #888;
+    color: #666;
 }
 
 [data-theme="dark"] .hint,
@@ -97,9 +107,31 @@
     color: #aaa;
 }
 
+/* 印と小さなボタン。明るい表示は淡い地に濃い文字、暗い表示は濃い地に白い文字にする */
+[data-theme="dark"] .badge-required {
+    background-color: #C2185B;
+    color: #fff;
+}
+
 [data-theme="dark"] .badge-any {
     background-color: #555;
     color: #ddd;
+}
+
+[data-theme="dark"] .news-label {
+    background: #1F7391;
+    color: #fff;
+}
+
+[data-theme="dark"] .btn-test,
+[data-theme="dark"] .btn-remove {
+    background: #666;
+    color: #fff;
+}
+
+[data-theme="dark"] .btn-test:hover,
+[data-theme="dark"] .btn-remove:hover {
+    background: #555;
 }
 
 [data-theme="dark"] .modal-footer {
@@ -114,6 +146,7 @@
 
 [data-theme="dark"] .btn-secondary:hover {
     background: #555;
+    color: #fff;
 }
 
 [data-theme="dark"] a {
@@ -224,7 +257,7 @@ footer {
     margin-top: auto;
     text-align: center;
     font-size: 0.8rem;
-    color: #888;
+    color: var(--muted-text);
     padding: 20px 0;
 }
 
@@ -303,14 +336,14 @@ footer {
 }
 
 .btn-test {
-    background-color: #aaa;
-    color: #FFFFFF;
+    background-color: #ddd;
+    color: #333;
     font-size: 0.8rem;
     padding: 6px 12px;
 }
 
 .btn-test:hover {
-    background-color: #888;
+    background-color: #ccc;
 }
 
 /* Force white text on PRIMARY buttons to prevent link color override */
@@ -374,7 +407,7 @@ a.btn-primary {
 .card-info .sub-text {
     margin: 0;
     font-size: 0.85rem;
-    color: #888;
+    color: #666;
 }
 
 /* News Ticker */
@@ -411,8 +444,8 @@ a.btn-primary {
 }
 
 .news-label {
-    background: #5bd;
-    color: white;
+    background: #D9F1FA;
+    color: #17596F;
     padding: 2px 6px;
     border-radius: 4px;
     font-size: 0.8em;
@@ -475,14 +508,14 @@ a.btn-primary {
 
 .hint {
     font-size: 0.8rem;
-    color: #999;
+    color: #666;
     margin-top: 4px;
 }
 
 /* Badges */
 .badge-required {
-    background-color: var(--accent-color);
-    color: #fff;
+    background-color: #FCE4EC;
+    color: #AD1457;
     font-size: 0.7rem;
     padding: 2px 6px;
     border-radius: 4px;
@@ -491,8 +524,8 @@ a.btn-primary {
 }
 
 .badge-any {
-    background-color: #aaa;
-    color: #fff;
+    background-color: #E8E8E8;
+    color: #555;
     font-size: 0.7rem;
     padding: 2px 6px;
     border-radius: 4px;
@@ -850,23 +883,23 @@ details[open] summary::after {
 
 /* Free Items */
 .btn-remove {
-    background: #ccc;
+    background: #ddd;
     border: none;
     width: 24px;
     height: 24px;
     border-radius: 50%;
-    color: #fff;
+    color: #333;
     cursor: pointer;
     line-height: 1;
 }
 
 .btn-remove:hover {
-    background: #999;
+    background: #ccc;
 }
 
 .btn-link {
     text-decoration: none;
-    color: #888;
+    color: var(--muted-text);
     font-size: 0.9rem;
     margin-top: 10px;
     display: inline-block;
@@ -937,13 +970,22 @@ details[open] summary::after {
     background: none;
     border: none;
     font-size: 2rem;
-    color: #888;
+    color: var(--muted-text);
     cursor: pointer;
     z-index: 10;
 }
 
 .close-btn:hover {
-    color: var(--accent-color);
+    color: var(--accent-text);
+}
+
+/* 認証の画面の「パスワードが違います」と「パスワードを忘れた場合はこちら」 */
+#auth-error {
+    color: var(--accent-text);
+}
+
+#link-forgot-pass {
+    color: var(--muted-text);
 }
 
 #modal-body {
@@ -1370,9 +1412,24 @@ details[open] summary::after {
 
 .guest-tags-empty,
 .detail-tags-status {
-    color: #888;
+    color: var(--muted-text);
     font-size: 0.9rem;
     margin: 0 0 8px;
+}
+
+/* 詳細のタグの欄の「タグは設定されていません」と「ロックされています」 */
+.detail-tags-none {
+    color: #666;
+    font-size: 0.9rem;
+}
+
+[data-theme="dark"] .detail-tags-none {
+    color: #999;
+}
+
+.detail-tags-locked {
+    color: var(--muted-text);
+    font-size: 0.8rem;
 }
 
 .guest-tag-group {
@@ -1586,7 +1643,7 @@ details[open] summary::after {
 }
 
 .tag-del-btn:hover {
-    color: var(--accent-color);
+    color: var(--accent-text);
 }
 
 /* Checkbox Label Generic */
