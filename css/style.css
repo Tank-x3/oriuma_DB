@@ -7,6 +7,9 @@
     /* Light Theme (Default) */
     --primary-color: #69C953;
     --primary-dark: #4CAF50;
+    /* 緑の文字だけに使う色。上の 2 つは薄くて、明るい背景では文字が読みにくい */
+    --green-text: #2D7C31;
+    --green-text-bright: #2D7C31;
     --accent-color: #FF4081;
     --accent-hover: #F50057;
     --danger-color: #C62828;
@@ -41,6 +44,8 @@
     /* Keep logic green */
     --primary-dark: #81C784;
     /* Lighter for dark bg */
+    --green-text: var(--primary-dark);
+    --green-text-bright: var(--primary-color);
     --accent-color: #FF80AB;
     --accent-hover: #FF4081;
     --danger-color: #C62828;
@@ -175,7 +180,7 @@ header {
 
 header h1 {
     font-size: 2rem;
-    color: var(--primary-dark);
+    color: var(--green-text);
     text-shadow: var(--header-text-shadow);
     font-weight: 800;
     letter-spacing: 1px;
@@ -204,11 +209,11 @@ header nav a {
 }
 
 header nav a:hover {
-    color: var(--primary-color);
+    color: var(--green-text-bright);
 }
 
 header nav a.active {
-    color: var(--primary-color);
+    color: var(--green-text-bright);
     border-bottom: 2px solid var(--primary-color);
 }
 
@@ -247,7 +252,7 @@ footer {
 }
 
 .menu-card h2 {
-    color: var(--primary-dark);
+    color: var(--green-text);
     margin-bottom: 8px;
     font-size: 1.25rem;
 }
@@ -739,14 +744,10 @@ a.btn-primary {
     color: inherit;
 }
 
-/* 登録・更新の完了の見出し。明るい表示の --primary-dark は薄くて読みにくいので、濃い緑にする */
+/* 登録・更新の完了の見出し */
 .done-title {
     margin-bottom: 1rem;
-    color: #2E7D32;
-}
-
-[data-theme="dark"] .done-title {
-    color: var(--primary-dark);
+    color: var(--green-text);
 }
 
 #delete-done-view:focus {
@@ -773,7 +774,7 @@ a.btn-primary {
     border-bottom: 2px solid var(--accent-color);
     padding-bottom: 10px;
     margin-bottom: 20px;
-    color: var(--primary-dark);
+    color: var(--green-text);
 }
 
 .step-card {
@@ -786,7 +787,7 @@ a.btn-primary {
 
 .step-card h4 {
     margin-top: 0;
-    color: var(--primary-color);
+    color: var(--green-text-bright);
 }
 
 .radio-group {
@@ -869,7 +870,7 @@ details[open] summary::after {
 }
 
 .btn-link:hover {
-    color: var(--primary-color);
+    color: var(--green-text-bright);
 }
 
 /* --- Modal Styles --- */
@@ -1194,7 +1195,7 @@ details[open] summary::after {
     border-left: 4px solid var(--accent-color);
     padding-left: 10px;
     margin-bottom: 10px;
-    color: var(--primary-dark);
+    color: var(--green-text);
 }
 
 .detail-table {
@@ -1240,7 +1241,7 @@ details[open] summary::after {
 .tag-chip.owner {
     background-color: rgba(105, 201, 83, 0.15);
     /* Primary Light */
-    color: var(--primary-dark);
+    color: var(--green-text);
 }
 
 .tag-chip.guest {

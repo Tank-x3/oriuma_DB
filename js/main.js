@@ -57,7 +57,7 @@ function highlightCurrentNav() {
             link.style.pointerEvents = 'none';
             link.style.fontWeight = 'bold';
             link.style.borderBottom = '2px solid var(--primary-color)';
-            link.style.color = 'var(--primary-dark)';
+            link.style.color = 'var(--green-text)';
             link.removeAttribute('href'); // Remove link capability
         }
     });

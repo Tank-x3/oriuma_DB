@@ -19,7 +19,8 @@ const SERVER_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'
  *   colorName : 'light' か 'dark'
  *   canChoose : 配色を選べるか（暗い表示のとき）
  *   hasImage  : 画像の登録があるか
- *   shown     : 登録されている画像の要素。画面に出せないときは null
+ *   shown     : 登録されている画像の要素。直接読めたときと、画面に出せないときは null
+ *   isRead    : 登録されている画像を読めたか（直接でも、サーバーの取り寄せでも）
  *   portrait  : 丸に入れる画像。null なら「画像なし」の絵
  *   isPicked  : 手元の画像を選んだか
  *   result    : できた画像の画面の部品。出していなければ null
@@ -52,7 +53,7 @@ function openProfileImage() {
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
     profileExport = {
         char, content: getProfileContent(char), colorName: isDark ? 'dark' : 'light', canChoose: isDark,
-        hasImage: !!String(char.image_url || '').trim(), shown: null, portrait: null, isPicked: false, result: null
+        hasImage: !!String(char.image_url || '').trim(), shown: null, isRead: false, portrait: null, isPicked: false, result: null
     };
     nextExportStep();
     profileImageDialog().showModal(); // 後ろの画面の動きは、詳細画面が止めている
@@ -182,7 +183,7 @@ async function readRegisteredPicture() {
     const portrait = isWeb ? await readDirectly(url, char).catch(() => null) : null;
     if (!isCurrent()) return;
     if (portrait) {
-        profileExport.portrait = portrait;
+        Object.assign(profileExport, { portrait, isRead: true });
         return makeProfileImage();
     }
     const shown = isWeb ? await withTimeLimit(loadImageElement(url), PICTURE_SHOW_LIMIT).catch(() => null) : null;
@@ -196,7 +197,7 @@ async function readRegisteredPicture() {
     if (!isCurrent()) return;
     if (fetched.isMissing) return renderExportView('画像を作れません', createElement('p', '', 'キャラが見つからないため、画像を作れません。削除された可能性があります。'));
     if (!fetched.portrait) return showPicturePicker();
-    profileExport.portrait = fetched.portrait;
+    Object.assign(profileExport, { portrait: fetched.portrait, isRead: true });
     makeProfileImage();
 }
 
@@ -204,10 +205,12 @@ async function readRegisteredPicture() {
 
 function showPicturePicker(problem = '') {
     const isCurrent = nextExportStep();
-    const { char, shown } = profileExport;
+    const { char, shown, isRead } = profileExport;
     const parts = [];
 
-    if (shown) {
+    if (isRead) { // 画像は読めていて、作る所で失敗した後など
+        parts.push(createElement('p', '', '登録されている画像は読み込めています。代わりに、手元の別の画像を選ぶか、画像なしで作れます。'));
+    } else if (shown) {
         const host = new URL(shown.src).hostname;
         shown.alt = `${char.name}の、登録されている画像`;
         const figure = createElement('figure', 'profile-image-registered');

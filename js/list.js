@@ -51,17 +51,20 @@ async function loadList(limit) {
     if (loadNo !== listLoadCount) return { isLatest: false };
     const [dataRes, defsRes, tagsRes] = results;
 
-    if (defsRes && defsRes.status === 'success' && defsRes.defs) {
-        definitions = processDefs(defsRes.defs);
+    // すべて確かめてから書き換える。読めた一部だけが新しくなると、前の内容と混ざるため
+    if (dataRes?.status !== 'success' || !Array.isArray(dataRes.list)) {
+        throw new Error(dataRes?.message || 'キャラの一覧を読み込めませんでした。');
     }
-
+    if (defsRes?.status !== 'success' || !Array.isArray(defsRes.defs)) {
+        throw new Error(defsRes?.message || '項目の一覧を読み込めませんでした。'); // 項目の無い詳細画面を、黙って出さない
+    }
+    const newDefinitions = processDefs(defsRes.defs);
     const tagsLoaded = tagsRes?.status === 'success' && Array.isArray(tagsRes.defs);
-    if (tagsLoaded) tagDefinitions = processTagDefs(tagsRes.defs);
-    renderSearchFilter(tagDefinitions);
+    const newTagDefinitions = tagsLoaded ? processTagDefs(tagsRes.defs) : tagDefinitions;
 
-    if (!dataRes || dataRes.status !== 'success' || !Array.isArray(dataRes.list)) {
-        throw new Error(dataRes?.message || 'データの取得に失敗しました。');
-    }
+    definitions = newDefinitions;
+    tagDefinitions = newTagDefinitions;
+    renderSearchFilter(tagDefinitions);
     allCharacters = dataRes.list;
     hasLoadedList = true;
     applyFilter(); // Initial render with filter
