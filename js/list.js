@@ -22,6 +22,7 @@ const RELOAD_LIMIT = 15000; // 読み直しの返事を待つ上限（ミリ秒�
 document.addEventListener('DOMContentLoaded', () => {
     setupModalEvents(); // 登録が重ならないよう、ここで 1 回だけ呼ぶ
     setupGuestTagEvents();
+    setupProfileImageEvents();
     initList();
 });
 
@@ -219,7 +220,7 @@ function renderList(container, list) {
         card.onclick = () => openModal(item.id);
 
         const imgArea = createElement('div', 'card-img');
-        imgArea.append(createCharImage(item, 'card', { lazy: true }));
+        imgArea.append(createCharImage(item, 'card', { lazy: true, showBroken: true }));
 
         const info = createElement('div', 'card-info');
         info.append(
@@ -384,13 +385,15 @@ function setupModalEvents() {
     }
 
     const guestModal = document.getElementById('guest-tag-modal');
-    // Esc で、開いている方の画面を閉じる
+    // Esc で、いちばん手前の画面だけを閉じる
     document.addEventListener('keydown', (e) => {
         if (e.key !== 'Escape') return;
         // 日本語入力の変換を取り消す Esc では閉じない（Safari は isComposing だけでは見分けられず、keyCode が 229 になる）
         if (e.isComposing || e.keyCode === 229) return;
 
-        if (guestModal.style.display === 'flex') {
+        if (profileImageDialog().open) {
+            closeProfileImage();
+        } else if (guestModal.style.display === 'flex') {
             closeGuestModal();
         } else if (document.getElementById('char-modal').style.display === 'flex') {
             closeModal();
@@ -417,38 +420,21 @@ function openModal(id) {
 }
 
 function closeModal() {
+    closeProfileImage(); // 読み直しでキャラがいなくなったときに、画像の画面だけが残らないようにする
     const modal = document.getElementById('char-modal');
     modal.style.display = 'none';
     UI.unlockScroll(); // Unlock Body Scroll
 }
 
 /**
- * モーダル内コンテンツ生成
- * @returns {HTMLElement[]} - 上から順に並べる要素
+ * プロフィールの内容を、出す順に並べる。詳細画面と、画像での保存（profile-image.js）の両方で使う
+ * @returns {{name: string, subNames: string[], trainer: string, sections: {title: string, rows: {label: string, value: *}[]}[], tags: Object[]}}
+ *   sections には、値のある項目が 1 つも無い分類も入る
  */
-function renderModalContent(data) {
-    // --- Header ---
-    const header = createElement('div', 'modal-header-area');
-
-    const thumb = createElement('div', 'modal-thumb');
-    thumb.append(createCharImage(data, 'thumb'));
-
-    const titleBlock = createElement('div', 'modal-title-block');
-    titleBlock.append(createElement('h2', '', data.name));
-
-    // Name Logic based on is_en_main
+function getProfileContent(data) {
     const isEnMain = (data.is_en_main === true || data.is_en_main === 'true');
-    [isEnMain ? data.name_kana : data.name_en, data.name_hk].forEach(subName => {
-        if (subName) titleBlock.append(createElement('p', 'text-sub', subName));
-    });
-    titleBlock.append(createElement('p', 'trainer-badge', `Trainer: ${data.trainer_name || '未設定'}`));
+    const sections = [];
 
-    header.append(thumb, titleBlock);
-
-    // --- Details ---
-    const details = createElement('div', 'modal-details');
-
-    // Render Dynamic Fields based on definitions
     if (definitions) {
         // Order: ext_001, ext_002, ext_003
         ['ext_001', 'ext_002', 'ext_003'].forEach(catKey => {
@@ -456,31 +442,67 @@ function renderModalContent(data) {
             const catData = data[catKey]; // Expecting object { height: "...", ... }
             if (!catDef || !catData) return;
 
-            const rows = createElement('tbody');
-            const addRow = (label, value) => {
-                const tr = createElement('tr');
-                tr.append(createElement('th', '', label), createElement('td', '', value));
-                rows.append(tr);
-            };
-
-            catDef.items.forEach(item => {
-                if (catData[item.key]) addRow(item.label, catData[item.key]);
-            });
+            const rows = catDef.items.filter(item => catData[item.key]).map(item => ({ label: item.label, value: catData[item.key] }));
 
             // 自由項目。項目名だけのものも保存されているので、値のあるものだけを出す
             if (catKey === 'ext_003' && Array.isArray(catData.free)) {
-                catData.free.forEach(fItem => {
-                    if (String(fItem.value ?? '').trim()) addRow(fItem.label, fItem.value);
+                catData.free.forEach(({ label, value }) => {
+                    if (String(value ?? '').trim()) rows.push({ label, value });
                 });
             }
-
-            const table = createElement('table', 'detail-table');
-            table.append(rows);
-            const section = createElement('div', 'detail-section');
-            section.append(createElement('h3', '', catDef.title), table);
-            details.append(section);
+            sections.push({ title: catDef.title, rows });
         });
     }
+
+    return {
+        name: data.name,
+        subNames: [isEnMain ? data.name_kana : data.name_en, data.name_hk].filter(Boolean),
+        trainer: `Trainer: ${data.trainer_name || '未設定'}`,
+        sections,
+        tags: getProfileTags(data)
+    };
+}
+
+function getProfileTags(data) {
+    return Object.values(data.tags_json || {}).filter(Array.isArray).flat();
+}
+
+/**
+ * モーダル内コンテンツ生成
+ * @returns {HTMLElement[]} - 上から順に並べる要素
+ */
+function renderModalContent(data) {
+    const content = getProfileContent(data);
+
+    // --- Header ---
+    const header = createElement('div', 'modal-header-area');
+
+    const thumb = createElement('div', 'modal-thumb');
+    thumb.append(createCharImage(data, 'thumb', { showBroken: true }));
+
+    const titleBlock = createElement('div', 'modal-title-block');
+    titleBlock.append(
+        createElement('h2', '', content.name),
+        ...content.subNames.map(subName => createElement('p', 'text-sub', subName)),
+        createElement('p', 'trainer-badge', content.trainer));
+
+    header.append(thumb, titleBlock);
+
+    // --- Details ---
+    const details = createElement('div', 'modal-details');
+    content.sections.forEach(({ title, rows }) => {
+        const body = createElement('tbody');
+        rows.forEach(({ label, value }) => {
+            const tr = createElement('tr');
+            tr.append(createElement('th', '', label), createElement('td', '', value));
+            body.append(tr);
+        });
+        const table = createElement('table', 'detail-table');
+        table.append(body);
+        const section = createElement('div', 'detail-section');
+        section.append(createElement('h3', '', title), table);
+        details.append(section);
+    });
 
     details.append(renderTagsSection(data));
 
@@ -509,9 +531,7 @@ function renderTagsSection(data) {
 
     const tagArea = createElement('div', 'tag-display-area');
     tagArea.style.marginBottom = '10px';
-    Object.values(data.tags_json || {}).forEach(tList => {
-        if (Array.isArray(tList)) tList.forEach(t => tagArea.append(createTagChip(t)));
-    });
+    tagArea.append(...getProfileTags(data).map(createTagChip));
     if (!tagArea.hasChildNodes()) {
         const empty = createElement('span', '', 'タグは設定されていません');
         empty.style.color = '#999';
@@ -535,8 +555,12 @@ function renderTagsSection(data) {
     return section;
 }
 
+/** タグに出す文字。オーナータグには印を付ける */
+function tagText(tag) {
+    return `${tag.type === 'owner' ? '👑 ' : ''}${tag.name}`;
+}
+
 /** タグ 1 つ分の表示を作る */
 function createTagChip(tag) {
-    const isOwner = (tag.type === 'owner');
-    return createElement('span', isOwner ? 'tag-chip owner' : 'tag-chip guest', `${isOwner ? '👑 ' : ''}${tag.name}`);
+    return createElement('span', tag.type === 'owner' ? 'tag-chip owner' : 'tag-chip guest', tagText(tag));
 }

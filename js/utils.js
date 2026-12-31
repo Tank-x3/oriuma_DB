@@ -71,11 +71,27 @@ function applyImagePosition(img, { x, y, zoom }) {
     });
 }
 
+/** 「画像を表示できません」の絵。詳細の丸は小さいので、行を分けて文字を大きくする */
+const BROKEN_IMAGES = {
+    card: { width: 320, height: 180, fontSize: 27, lines: ['画像を表示できません'] },
+    thumb: { width: 94, height: 94, fontSize: 14, lines: ['画像を', '表示', 'できません'] }
+};
+
+/** 外部から読まずに済むよう、絵そのものを URL にする */
+function brokenImageUrl(part) {
+    const { width, height, fontSize, lines } = BROKEN_IMAGES[part];
+    const lineHeight = fontSize * 1.4;
+    const texts = lines.map((line, i) => `<text x="${width / 2}" y="${height / 2 + (i - (lines.length - 1) / 2) * lineHeight + fontSize * 0.36}">${line}</text>`).join('');
+    return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="#DDDDDD"/><g fill="#555555" font-family="Arial, sans-serif" font-size="${fontSize}" font-weight="bold" text-anchor="middle">${texts}</g></svg>`)}`;
+}
+
 /**
  * キャラの画像を作る。http:// か https:// で始まる URL だけを使い、ほかは「画像なし」の絵にする
  * @param {'card'|'thumb'} part - 一覧の四角か、詳細の丸か。見える位置を選ぶのに使う
+ * @param {boolean} [options.showBroken] - 読み込めないとき、「画像を表示できません」の絵に替える
+ *   登録画面では使わない。替えた絵の「読み込めた」を、登録された画像が読み込めたと取り違えるため
  */
-function createCharImage(data, part, { lazy = false } = {}) {
+function createCharImage(data, part, { lazy = false, showBroken = false } = {}) {
     const url = String(data.image_url || '').trim();
     const hasImage = /^https?:\/\//i.test(url);
     const img = createElement('img');
@@ -83,8 +99,13 @@ function createCharImage(data, part, { lazy = false } = {}) {
     img.alt = data.name;
     if (hasImage) {
         applyImagePosition(img, getImagePosition(data.image_view, part));
-        // 読み込めないときに代わりに出る名前の文字まで、拡大したりずらしたりしない
-        img.addEventListener('error', () => img.removeAttribute('style'));
+        // 代わりに出るもの（絵か、名前の文字）まで、拡大したりずらしたりしない
+        img.addEventListener('error', () => {
+            img.removeAttribute('style');
+            if (!showBroken) return;
+            img.alt = `${data.name}（画像を表示できません）`;
+            img.src = brokenImageUrl(part);
+        }, { once: true }); // 替えた絵で、もう一度替えない
     }
     img.src = hasImage ? url : 'https://placehold.co/400x400?text=No+Image';
     return img;

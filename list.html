@@ -83,11 +83,21 @@
                 </div>
                 <div class="modal-footer text-center">
                     <button class="btn btn-secondary close-modal-trigger">閉じる</button>
+                    <button id="btn-modal-image" type="button" class="btn btn-secondary">🖼️ 画像で保存</button>
                     <button id="btn-modal-edit" class="btn btn-primary">📝 編集する</button>
+                    <p id="modal-image-note" class="profile-image-note">ほかの人のキャラの画像を、無断で転載しないでください。</p>
                 </div>
             </div>
         </div>
     </div>
+
+    <!-- 画像で保存。中身は profile-image-dialog.js が作る -->
+    <dialog id="profile-image-dialog" class="profile-image-dialog" aria-labelledby="profile-image-title">
+        <div class="profile-image-frame">
+            <div id="profile-image-body"></div>
+            <button type="button" class="close-btn" aria-label="画像で保存の画面を閉じる">&times;</button>
+        </div>
+    </dialog>
 
     <!-- Guest Tag Edit Modal -->
     <div id="guest-tag-modal" class="modal-overlay" style="display: none; z-index: 2000;">
@@ -120,6 +130,8 @@
     <script src="js/ui-utils.js"></script>
     <script src="js/main.js"></script>
     <script src="js/guest-tags.js"></script>
+    <script src="js/profile-image.js"></script>
+    <script src="js/profile-image-dialog.js"></script>
     <script src="js/list.js"></script>
 
 </body>
