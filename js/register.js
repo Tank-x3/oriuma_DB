@@ -25,7 +25,8 @@ const formState = {
     finished: false,  // 保存か削除が済んだか。済んだ画面からは、もう送らない
     fromBackup: false,    // 控えを読み込んだか。読み込むと必ず新規登録になる
     tempPassword: '',     // 仮のパスワードで入ったときの、その仮のパスワード
-    passwordDoubt: false  // パスワードを変える保存の返事が届かず、変わったか分からない
+    passwordDoubt: false, // パスワードを変える保存の返事が届かず、変わったか分からない
+    doubtfulNames: []     // 返事が届かず、登録できたか分からない送信の名前。[{ name_kana, name_en }]
 };
 
 // 入力欄ごとの元の値。触っていない欄は、元の値をそのまま送る
@@ -106,8 +107,9 @@ async function requestAPI(action, payload, limit = LOAD_TIME_LIMIT) {
  * 失敗の理由を、画面に出す文にする
  * @param {Error} error
  * @param {'auth'|'register'|'update'|'delete'} scene - 起きた場面
+ * @param {boolean} [mayBeRegistered] - 前の送信で、登録が済んでいるかもしれないか（isDoubtfulDuplicate）
  */
-function failureText(error, scene) {
+function failureText(error, scene, mayBeRegistered = false) {
     const saving = scene !== 'auth';
     const act = { auth: '確認', delete: '削除' }[scene] || '保存';
     switch (error.reason) {
@@ -123,6 +125,13 @@ function failureText(error, scene) {
         case 'noPassword': return 'パスワードを入力してください。';
         case 'notFound': return 'キャラが見つかりません。削除された可能性があります。';
         case 'duplicate':
+            // 名前を変えて送ると、同じキャラが 2 人になることがあるので、先に一覧で確かめてもらう
+            if (mayBeRegistered) {
+                return '同じ名前のキャラが既にいます。返事が届かなかった前の送信で、登録が済んでいることがあります。'
+                    + '名前を変える前に、一覧でそのキャラを確かめてください。自分が登録した内容なら、登録は済んでいます。'
+                    + (isBackupDuplicate(error, scene) ? '' : 'ほかの人のキャラなら、名前を変えて、もう一度お試しください。')
+                    + '入力した内容は残っています。';
+            }
             // 控えからの登録では、続きを知らせの中の一覧（duplicate-help）で伝える
             if (isBackupDuplicate(error, scene)) return '同じ名前のキャラが既にいます。入力した内容は残っています。';
             return '同じ名前のキャラが既にいます。名前を変えて、もう一度お試しください。';
@@ -155,6 +164,14 @@ function failureText(error, scene) {
 
 /** 控えを読み込んだ後の新規登録で、名前の重なりを理由に断られたか */
 const isBackupDuplicate = (error, scene) => error.reason === 'duplicate' && scene === 'register' && formState.fromBackup;
+
+/** 返事が来なかった前の登録と、名前が重なって断られたか。名前の比べ方は、サーバー（hasSameName）と同じ */
+function isDoubtfulDuplicate(error, scene, names) {
+    if (error.reason !== 'duplicate' || scene !== 'register') return false;
+    const isSame = (a, b) => String(a) !== '' && String(a) === String(b);
+    return formState.doubtfulNames.some(sent => isSame(sent.name_kana, names.name_kana)
+        || isSame(String(sent.name_en).toLowerCase(), String(names.name_en).toLowerCase()));
+}
 
 const NEW_PASSWORD_TEXTS = {
     required: '新しいパスワードを決めてください。仮のパスワードのままでは保存できません。',
@@ -198,9 +215,10 @@ function updateSubmitButton() {
 }
 
 /** 送信ボタンの上に知らせを出す。空なら消す */
-function showNotice(text, { reload = false, apply = false, duplicateHelp = false } = {}) {
+function showNotice(text, { reload = false, apply = false, duplicateHelp = false, checkList = false } = {}) {
     const notice = document.getElementById('form-notice');
     document.getElementById('form-notice-text').textContent = text;
+    document.getElementById('form-check-link').style.display = checkList ? 'inline-block' : 'none';
     document.getElementById('duplicate-help').style.display = duplicateHelp ? 'block' : 'none';
     document.getElementById('btn-reload-defs').style.display = reload ? 'inline-block' : 'none';
     document.getElementById('form-apply-link').style.display = apply ? 'inline-block' : 'none';
@@ -664,8 +682,12 @@ async function handleSubmit(e) {
         formState.finished = true;
     } catch (err) {
         console.error(err);
-        let text = failureText(err, action);
-        if (editId && !REFUSED_REASONS.includes(err.reason) && rememberDoubtfulTags(tags.changes)) {
+        const mayBeRegistered = isDoubtfulDuplicate(err, action, payload);
+        let text = failureText(err, action, mayBeRegistered);
+        if (!editId && !REFUSED_REASONS.includes(err.reason)) {
+            formState.doubtfulNames.push({ name_kana: payload.name_kana, name_en: payload.name_en });
+        }
+        if (editId &&!REFUSED_REASONS.includes(err.reason) && rememberDoubtfulTags(tags.changes)) {
             text += 'ゲストタグの承認と削除は、もう反映されていることがあります。その場合は、「そのまま」に選び直しても元に戻りません。';
         }
         if (newPassword && !REFUSED_REASONS.includes(err.reason)) {
@@ -673,7 +695,7 @@ async function handleSubmit(e) {
             text += 'パスワードは、もう新しいものに変わっていることがあります。';
         }
         const duplicateHelp = isBackupDuplicate(err, action);
-        showNotice(text, { apply: err.reason === 'tempExpired' || duplicateHelp, duplicateHelp });
+        showNotice(text, { apply: err.reason === 'tempExpired' || duplicateHelp, duplicateHelp, checkList: mayBeRegistered });
         return;
     } finally {
         formState.sending = false;

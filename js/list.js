@@ -9,6 +9,7 @@ let tagDefinitions = null; // タグの分類の配列（シートの行の順�
 let activeFilters = { tags: [] }; // Filter state
 let currentModalCharId = null; // 詳細画面に出しているキャラ
 let listLoadCount = 0; // 読み込みの番号。後から始めた読み込みだけを使う
+let hasLoadedList = false; // 一度でもキャラの一覧を読み込めたか
 
 /**
  * 手元のタグが古くなったキャラ。ID → { state, saved }
@@ -23,39 +24,25 @@ document.addEventListener('DOMContentLoaded', () => {
     setupModalEvents(); // 登録が重ならないよう、ここで 1 回だけ呼ぶ
     setupGuestTagEvents();
     setupProfileImageEvents();
-    initList();
-});
-
-async function initList() {
-    const grid = document.getElementById('character-grid');
-    const loading = document.getElementById('loading-view');
-
-    // Fetch News (Parallel)
     fetchNews();
-
-    try {
-        await loadList();
-    } catch (e) {
-        console.error(e);
-        const errorBox = createElement('div', 'error-msg text-center');
-        errorBox.append(createElement('p', '', `エラーが発生しました: ${e.message}`));
-        grid.replaceChildren(errorBox);
-    }
-    loading.style.display = 'none';
-}
+    refreshList();
+});
 
 /**
  * キャラと、項目・タグの一覧を読み込んで表示する
+ * 待つ上限は 1 つずつに付ける。タグの一覧の返事だけが来ないときに、キャラを出せるようにするため
+ * @param {number} [limit] - 返事を待つ上限（ミリ秒）。省くと、呼んだ側が全体の上限を決める
  * @returns {Promise<{isLatest: boolean, tagsLoaded?: boolean}>} isLatest が偽なら、後から始まった読み込みに任せて何もしていない
  */
-async function loadList() {
+async function loadList(limit) {
     const loadNo = ++listLoadCount;
+    const request = action => (limit ? withTimeLimit(callAPI(action), limit) : callAPI(action));
     let results;
     try {
         results = await Promise.all([
-            callAPI('getAllData'),
-            callAPI('getDefs'),
-            callAPI('getTagsDefs').catch(() => null) // タグの一覧だけ読めなくても、キャラは出す
+            request('getAllData'),
+            request('getDefs'),
+            request('getTagsDefs').catch(() => null) // タグの一覧だけ読めなくても、キャラは出す
         ]);
     } catch (e) {
         if (loadNo !== listLoadCount) return { isLatest: false };
@@ -76,6 +63,7 @@ async function loadList() {
         throw new Error(dataRes?.message || 'データの取得に失敗しました。');
     }
     allCharacters = dataRes.list;
+    hasLoadedList = true;
     applyFilter(); // Initial render with filter
     return { isLatest: true, tagsLoaded };
 }
@@ -90,7 +78,7 @@ function processTagDefs(rows) {
     }));
 }
 
-/* --- タグの保存の後の読み直し --- */
+/* --- 一覧の読み込みと、タグの保存の後の読み直し --- */
 
 function setTagsStale(id, state, saved = false) {
     staleTags.set(id, { state, saved });
@@ -102,36 +90,61 @@ function clearTagsStale(id) {
     refreshDetailTags();
 }
 
-/** 読み直しが終わるまで、古くなったキャラのタグは出さない（renderTagsSection） */
+/**
+ * 一覧を読み込む。画面を開いたとき・「読み込み直す」を押したとき・タグの保存の後に使う
+ * 読み直しが終わるまで、古くなったキャラのタグは出さない（renderTagsSection）
+ */
 async function refreshList() {
+    const isFirst = !hasLoadedList; // まだ何も出せていない。前の内容が残る読み直しとは、待ち方と文が違う
     showListNotice('');
+    if (isFirst) showFirstLoading();
     staleTags.forEach(stale => { if (stale.state === 'failed') stale.state = 'loading'; });
     refreshDetailTags();
 
     let result = null;
     for (let i = 0; i < 2 && !result; i++) { // 返事が来ないことがあるので、1 回だけ自動でやり直す
-        const loading = loadList();
+        const loading = isFirst ? loadList(RELOAD_LIMIT) : withTimeLimit(loadList(), RELOAD_LIMIT);
         const loadNo = listLoadCount;
         try {
-            result = await withTimeLimit(loading, RELOAD_LIMIT);
+            result = await loading;
         } catch (e) {
             console.error(e);
             if (loadNo !== listLoadCount) return; // 後から始まった読み直しに任せる
         }
     }
+    if (isFirst) document.getElementById('loading-view').style.display = 'none';
     if (!result) {
         listLoadCount++; // 伝えた後に遅れて届いた結果は使わない
+        if (isFirst) {
+            showFilterStatus('一覧を読み込めていないため、絞り込みを使えません。');
+            showListNotice('一覧を読み込めませんでした。電波の状態を確かめるか、少し待ってから、読み込み直してください。');
+            return;
+        }
         staleTags.forEach(stale => { if (stale.state === 'loading') stale.state = 'failed'; });
         const isSaved = [...staleTags.values()].some(stale => stale.saved);
         showListNotice(`${isSaved ? 'タグは保存できましたが、' : ''}最新の内容を読み込めませんでした。一覧とタグでの絞り込みは、前に読み込んだときの内容です。`);
         refreshDetailTags();
         return;
     }
-    if (!result.isLatest) return;
+    if (!result.isLatest || isFirst) return; // 初めてのときにタグの一覧だけ読めなければ、絞り込みの欄で伝える（renderSearchFilter）
 
     staleTags.forEach((stale, id) => { if (stale.state === 'loading') staleTags.delete(id); });
     if (!result.tagsLoaded) showListNotice('タグの一覧の最新の内容を読み込めませんでした。新しく付いたタグが、絞り込みの選択肢に出ないことがあります。');
     refreshDetailTags();
+}
+
+function showFirstLoading() {
+    document.getElementById('loading-view').style.display = 'block';
+    showFilterStatus('ロード中...');
+}
+
+/** 絞り込みの選択肢の代わりに、今の状態を出す。選んだ条件も外す（見えない条件が効いたままにならないように） */
+function showFilterStatus(text) {
+    activeFilters.tags = [];
+    document.getElementById('search-tags-container').replaceChildren();
+    const status = document.getElementById('search-tags-loading');
+    status.textContent = text;
+    status.style.display = 'block';
 }
 
 /** 一覧の上に、読み込み直すボタンの付いた知らせを出す。空の文字で消す */
@@ -343,6 +356,7 @@ function updateFilters() {
 }
 
 function applyFilter() {
+    if (!hasLoadedList) return; // 読み込めていないのに「登録データがまだありません」と出さない
     const grid = document.getElementById('character-grid');
 
     let filtered = allCharacters;

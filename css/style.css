@@ -360,18 +360,13 @@ a.btn-primary {
     margin: 0 0 0.5rem 0;
     font-size: 1.1rem;
     color: var(--text-color);
+    overflow-wrap: anywhere;
 }
 
 .card-info .sub-text {
     margin: 0;
     font-size: 0.85rem;
     color: #888;
-}
-
-.error-msg {
-    color: var(--accent-color);
-    font-weight: bold;
-    grid-column: 1 / -1;
 }
 
 /* News Ticker */
@@ -738,9 +733,20 @@ a.btn-primary {
     margin-top: 24px;
 }
 
-#delete-check-link {
+#delete-check-link,
+#form-check-link {
     margin-top: 10px;
     color: inherit;
+}
+
+/* 登録・更新の完了の見出し。明るい表示の --primary-dark は薄くて読みにくいので、濃い緑にする */
+.done-title {
+    margin-bottom: 1rem;
+    color: #2E7D32;
+}
+
+[data-theme="dark"] .done-title {
+    color: var(--primary-dark);
 }
 
 #delete-done-view:focus {
@@ -1129,9 +1135,28 @@ details[open] summary::after {
     object-fit: cover;
 }
 
+/* 空白の無い長い文字も、折り返して全部見せる */
+.modal-title-block,
+.detail-table,
+.tag-chip {
+    overflow-wrap: anywhere;
+}
+
+.modal-title-block {
+    min-width: 0;
+}
+
 .modal-title-block h2 {
     margin: 0;
     color: var(--text-color);
+}
+
+/* 右上の「×」の場所を空ける。1 行目だけに効くので、短い名前の見え方は変わらない */
+.modal-title-block h2::before {
+    content: '';
+    float: right;
+    width: 16px;
+    height: 1em;
 }
 
 .modal-title-block p {
@@ -1202,6 +1227,7 @@ details[open] summary::after {
 .tag-chip {
     display: inline-flex;
     align-items: center;
+    max-width: calc(100% - 4px); /* 左右の余白（margin）の分を引く */
     padding: 4px 10px;
     border-radius: 20px;
     font-size: 0.85rem;

@@ -180,6 +180,8 @@
                 <!-- 読み込み・保存の失敗の知らせ -->
                 <div id="form-notice" class="form-notice" role="alert" style="display: none;">
                     <p id="form-notice-text"></p>
+                    <!-- 返事が来なかった登録を送り直し、名前の重なりを理由に断られたときだけ出す。入力が消えないよう別のタブで開く -->
+                    <a id="form-check-link" href="list.html" target="_blank" rel="noopener" style="display: none;">一覧を別のタブで開く</a>
                     <!-- 控えを読み込んだ後の登録で、名前の重なりを理由に断られたときだけ出す -->
                     <ul id="duplicate-help" class="duplicate-help" style="display: none;">
                         <li><strong>そのキャラが自分のもので、内容を直したいとき:</strong> 一覧からそのキャラを開き、「編集する」で直してください。</li>
@@ -245,7 +247,7 @@
             </div>
 
             <div id="success-view" style="display: none;" class="form-card text-center">
-                <h2 style="color: var(--primary-dark); margin-bottom: 1rem;">🎉 登録完了</h2>
+                <h2 class="done-title">🎉 登録完了</h2>
                 <p>キャラクターの登録が完了しました。</p>
                 <p>データのバックアップ(JSON)を保存してください。</p>
 
