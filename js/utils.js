@@ -31,6 +31,66 @@ function createElement(tag, className, text) {
 }
 
 /**
+ * 画像の見える位置を読む（FR-008）。決めていないか、値が正しくなければ、中央・1 倍とする
+ * @param {Object} imageView - サーバーの返事の image_view
+ * @param {'card'|'thumb'} part - 一覧の四角か、詳細の丸か
+ * @returns {{x: number, y: number, zoom: number}}
+ */
+function getImagePosition(imageView, part) {
+    const { x, y, zoom } = imageView?.[part] ?? {};
+    const isIn = (v, min, max) => typeof v === 'number' && v >= min && v <= max;
+    return isIn(x, 0, 100) && isIn(y, 0, 100) && isIn(zoom, 1, 3) ? { x, y, zoom } : { x: 50, y: 50, zoom: 1 };
+}
+
+/**
+ * 画像を描く場所と大きさを計算する。画面の要素を使わないので、canvas に描くときにも使える
+ * 画面では applyImagePosition が、同じ結果になる指定をする。直すときは両方を直す
+ * @param {{width: number, height: number}} image - 画像の元の大きさ
+ * @param {{width: number, height: number}} frame - 枠の内側の大きさ
+ * @param {{x: number, y: number, zoom: number}} position
+ * @returns {{left: number, top: number, width: number, height: number}} 枠の左上から見た場所
+ */
+function calcImageRect(image, frame, { x, y, zoom }) {
+    const scale = Math.max(frame.width / image.width, frame.height / image.height) * zoom; // 1 倍は、余白が出ない最小の大きさ
+    const width = image.width * scale;
+    const height = image.height * scale;
+    return { left: (frame.width - width) * x / 100, top: (frame.height - height) * y / 100, width, height };
+}
+
+/**
+ * 枠いっぱいに出す画像（object-fit: cover）に、位置と拡大を効かせる
+ * 割合だけで指定するので、画像の大きさを待たずに決められ、枠の大きさが変わってもずれない
+ * 拡大に transform を使うと、端数の丸めまで拡大されて 1 ピクセルより大きくずれるので、画像の要素を枠より大きくする
+ */
+function applyImagePosition(img, { x, y, zoom }) {
+    img.style.objectPosition = `${x}% ${y}%`;
+    const over = zoom - 1; // 枠からはみ出す分
+    // 1 倍に戻したときは、前に付けた拡大の指定を消す
+    Object.assign(img.style, zoom === 1 ? { position: '', width: '', height: '', left: '', top: '' } : {
+        position: 'absolute', width: `${zoom * 100}%`, height: `${zoom * 100}%`, left: `${-over * x}%`, top: `${-over * y}%`
+    });
+}
+
+/**
+ * キャラの画像を作る。http:// か https:// で始まる URL だけを使い、ほかは「画像なし」の絵にする
+ * @param {'card'|'thumb'} part - 一覧の四角か、詳細の丸か。見える位置を選ぶのに使う
+ */
+function createCharImage(data, part, { lazy = false } = {}) {
+    const url = String(data.image_url || '').trim();
+    const hasImage = /^https?:\/\//i.test(url);
+    const img = createElement('img');
+    if (lazy) img.loading = 'lazy'; // src より先に決めないと効かない
+    img.alt = data.name;
+    if (hasImage) {
+        applyImagePosition(img, getImagePosition(data.image_view, part));
+        // 読み込めないときに代わりに出る名前の文字まで、拡大したりずらしたりしない
+        img.addEventListener('error', () => img.removeAttribute('style'));
+    }
+    img.src = hasImage ? url : 'https://placehold.co/400x400?text=No+Image';
+    return img;
+}
+
+/**
  * HTML特殊文字をエスケープする (XSS対策)
  * @param {string} str - エスケープ対象の文字列
  * @returns {string} - エスケープ後の文字列

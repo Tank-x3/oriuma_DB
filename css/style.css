@@ -535,6 +535,130 @@ a.btn-primary {
     cursor: not-allowed;
 }
 
+/* 画像の URL の確かめと見本 */
+.image-url-hint {
+    font-size: 0.8rem;
+    margin-top: 4px;
+}
+
+.image-url-status {
+    margin-top: 10px;
+    font-size: 0.9rem;
+    font-weight: bold;
+}
+
+.image-url-status:empty {
+    display: none;
+}
+
+.image-url-status[data-status="bad"] {
+    color: var(--danger-text);
+}
+
+.btn-recheck-image {
+    margin-top: 8px;
+    padding: 6px 16px;
+    font-size: 0.9rem;
+}
+
+.image-preview {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 16px 24px;
+    margin-top: 12px;
+}
+
+.image-view-notice {
+    margin-top: 6px;
+    font-size: 0.9rem;
+}
+
+.image-view-notice:empty {
+    display: none;
+}
+
+.image-view-hint {
+    flex: 0 0 100%;
+    font-size: 0.8rem;
+}
+
+.image-preview figure {
+    text-align: center;
+}
+
+.image-view-card {
+    flex: 0 1 260px;
+    min-width: 0;
+}
+
+.image-view-thumb {
+    flex: 0 0 160px;
+}
+
+/* 指で動かしている間、画面を一緒に動かさない */
+.image-mover {
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.image-mover:active {
+    cursor: grabbing;
+}
+
+/* 画像そのものをつかむ動き（画像の持ち出し・長押しのメニュー）を止める */
+.image-mover img {
+    pointer-events: none;
+}
+
+.image-mover:focus-visible,
+.image-zoom-input:focus-visible,
+.btn-image-center:focus-visible {
+    outline: 3px solid var(--text-color);
+    outline-offset: 2px;
+}
+
+.form-group .image-zoom {
+    margin: 8px 0 0;
+    font-size: 0.8rem;
+}
+
+.image-zoom-input {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    height: 32px;
+    margin: 0;
+    accent-color: #2E7D32; /* 薄い緑だと、明るい表示でブラウザがつまみの線を黒っぽくする */
+    cursor: pointer;
+}
+
+[data-theme="dark"] .image-zoom-input {
+    accent-color: var(--primary-color);
+}
+
+.btn-image-center {
+    margin-top: 4px;
+    padding: 6px 16px;
+    font-size: 0.85rem;
+}
+
+.image-preview .card-img {
+    border-radius: 12px;
+}
+
+.image-preview .modal-thumb {
+    margin: 0 auto;
+}
+
+.image-preview figcaption {
+    margin-top: 6px;
+    font-size: 0.8rem;
+    text-align: center;
+}
+
 /* キャラの削除 */
 .delete-section {
     margin-top: 4rem;
@@ -818,6 +942,7 @@ details[open] summary::after {
     flex-shrink: 0;
     border-radius: 50%;
     overflow: hidden;
+    position: relative; /* 拡大した画像の位置の基準（applyImagePosition） */
     border: 3px solid var(--primary-color);
 }
 

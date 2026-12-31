@@ -37,6 +37,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 async function init() {
     setupValidation();
+    setupImageCheck();
     document.getElementById('register-form').addEventListener('submit', handleSubmit);
     document.getElementById('btn-reload-defs').addEventListener('click', loadAllDefinitions);
 
@@ -80,6 +81,7 @@ function classifyFailure(message) {
     if (text.includes('DuplicateError')) return 'duplicate';
     if (text.includes('名前入力エラー')) return 'noName';
     if (text.includes('Invalid tag category')) return 'tagCategory';
+    if (text.includes('Invalid image url')) return 'imageUrl';
     if (/\bBusy\b/.test(text)) return 'busy';
     return 'unknown';
 }
@@ -134,6 +136,10 @@ function failureText(error, scene) {
                     ? '一覧に出ていないか確かめてから、もう一度お試しください。'
                     : '電波の状態を確かめて、もう一度お試しください。');
         case 'tagCategory': return '追加できないタグが含まれているため、保存できませんでした。追加したタグを外して、もう一度お試しください。';
+        case 'imageUrl':
+            return '画像の URL が使えないため、保存できませんでした。'
+                + (IMAGE_PROBLEM_TEXTS[findImageUrlProblem(imageUrlInput().value)] || '別の画像の URL に替えてください。')
+                + '入力した内容は残っています。';
         default: {
             // サーバーが日本語の文で断ったときは、その文を伝える。英語の内部の言葉が混じるものは出さない
             const text = error.message.replace(/^(Error:\s*)+/, '');
@@ -153,7 +159,7 @@ const NEW_PASSWORD_TEXTS = {
 const isServerSentence = text => /[ぁ-ん]/.test(text) && !/[A-Za-z]{2,}/.test(text);
 
 /** サーバーが断ったと分かる失敗。これ以外では、保存が済んでいることがある */
-const REFUSED_REASONS = ['wrongPassword', 'noPassword', 'notFound', 'duplicate', 'noName', 'busy', 'tagCategory', 'tempExpired', 'needNewPassword', 'samePassword'];
+const REFUSED_REASONS = ['wrongPassword', 'noPassword', 'notFound', 'duplicate', 'noName', 'busy', 'tagCategory', 'imageUrl', 'tempExpired', 'needNewPassword', 'samePassword'];
 
 /* --- 送信ボタンと知らせ --- */
 
@@ -163,10 +169,15 @@ function canSave() {
 
 function updateSubmitButton() {
     const btn = document.querySelector('#register-form button[type="submit"]');
-    btn.disabled = !canSave();
+    const isBlocked = canSave() && isImageBlocking();
+    btn.disabled = !canSave() || isBlocked;
     if (formState.sending) btn.textContent = '送信中...';
     else if (formState.loading) btn.textContent = '読み込み中...';
+    else if (isBlocked && imageCheck.status === 'checking') btn.textContent = '画像を確認中...';
     else btn.textContent = currentEditId ? '更新する' : '登録する';
+
+    // 画像の URL の欄は離れた所にあるので、押せない理由をボタンのそばにも出す
+    document.getElementById('image-block-notice').style.display = isBlocked && imageCheck.status === 'bad' ? 'block' : 'none';
 
     // 済んだ画面に残ると、まだパスワードが変わっていないように見えるため
     if (formState.finished) document.getElementById('temp-password-notice').style.display = 'none';
@@ -348,6 +359,7 @@ function setContent(data, password, isTemporary = false) {
     ['name_kana', 'name_en', 'name_hk', 'trainer_name', 'image_url'].forEach(key => {
         setFieldValue(document.getElementById(key), data[key]);
     });
+    resetImageCheck(!!currentEditId, data.image_view);
     document.getElementById('password').value = password;
     document.querySelector('input[name="is_tag_locked"]').checked =
         (data.is_tag_locked === true || data.is_tag_locked === 'true');
@@ -582,6 +594,10 @@ async function handleSubmit(e) {
     e.preventDefault();
     if (!canSave()) return;
 
+    // 変化の知らせが出ない入れ方をした URL は、ここで確かめる。待つ間に別の確かめに替わったら、送らない
+    if (isImageUrlChanged() && isImageCheckStale() && !(await startImageCheck())) return;
+    if (!canSave() || isImageBlocking() || (isImageUrlChanged() && isImageCheckStale())) return;
+
     const form = e.target;
     const editId = currentEditId;
     const value = id => getFieldValue(document.getElementById(id));
@@ -621,8 +637,10 @@ async function handleSubmit(e) {
         is_tag_locked: document.querySelector('input[name="is_tag_locked"]').checked,
         ...collectFields()
     };
-    // 控えには、保存した後のタグの全体を入れる。編集で送るのは変わった分だけ
-    const backup = { ...payload, tags_json: tags.tagsJson };
+    // 控えには、保存した後のタグの全体と画像の位置を入れる。編集で送るのは変わった分だけ
+    const sentView = getImageViewToSend();
+    const backup = { ...payload, tags_json: tags.tagsJson, image_view: getImageViewAfterSave(sentView) };
+    if (sentView) payload.image_view = sentView;
     if (!editId) payload.tags_json = tags.tagsJson;
     else if (tags.changes) payload.tag_changes = tags.changes;
     if (newPassword) payload.new_password = newPassword;
@@ -790,6 +808,7 @@ function hasAnyInput() {
     return [...document.querySelectorAll('#register-form input, #register-form textarea')].some(el => {
         if (el.type === 'radio') return el.value === 'true' && el.checked;
         if (el.type === 'checkbox') return el.checked;
+        if (el.type === 'range') return false; // つまみは、触らなくても値を持つ
         return el.value !== '';
     });
 }

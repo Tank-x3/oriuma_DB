@@ -202,18 +202,6 @@ function processDefs(defsArray) {
 }
 
 /**
- * キャラの画像を作る。http:// か https:// で始まる URL だけを使い、ほかは「画像なし」の絵にする
- */
-function createCharImage(data, { lazy = false } = {}) {
-    const url = String(data.image_url || '').trim();
-    const img = createElement('img');
-    if (lazy) img.loading = 'lazy'; // src より先に決めないと効かない
-    img.alt = data.name;
-    img.src = /^https?:\/\//i.test(url) ? url : 'https://placehold.co/400x400?text=No+Image';
-    return img;
-}
-
-/**
  * リスト描画
  */
 function renderList(container, list) {
@@ -231,7 +219,7 @@ function renderList(container, list) {
         card.onclick = () => openModal(item.id);
 
         const imgArea = createElement('div', 'card-img');
-        imgArea.append(createCharImage(item, { lazy: true }));
+        imgArea.append(createCharImage(item, 'card', { lazy: true }));
 
         const info = createElement('div', 'card-info');
         info.append(
@@ -443,7 +431,7 @@ function renderModalContent(data) {
     const header = createElement('div', 'modal-header-area');
 
     const thumb = createElement('div', 'modal-thumb');
-    thumb.append(createCharImage(data));
+    thumb.append(createCharImage(data, 'thumb'));
 
     const titleBlock = createElement('div', 'modal-title-block');
     titleBlock.append(createElement('h2', '', data.name));
