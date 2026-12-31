@@ -23,6 +23,7 @@ const formState = {
     sending: false,   // 保存か削除を送っている間は真
     filled: false,    // 一覧と内容を入力欄に出し終えたか
     finished: false,  // 保存か削除が済んだか。済んだ画面からは、もう送らない
+    fromBackup: false,    // 控えを読み込んだか。読み込むと必ず新規登録になる
     tempPassword: '',     // 仮のパスワードで入ったときの、その仮のパスワード
     passwordDoubt: false  // パスワードを変える保存の返事が届かず、変わったか分からない
 };
@@ -121,7 +122,10 @@ function failureText(error, scene) {
         case 'samePassword': return NEW_PASSWORD_TEXTS.same;
         case 'noPassword': return 'パスワードを入力してください。';
         case 'notFound': return 'キャラが見つかりません。削除された可能性があります。';
-        case 'duplicate': return '同じ名前のキャラが既にいます。名前を変えて、もう一度お試しください。';
+        case 'duplicate':
+            // 控えからの登録では、続きを知らせの中の一覧（duplicate-help）で伝える
+            if (isBackupDuplicate(error, scene)) return '同じ名前のキャラが既にいます。入力した内容は残っています。';
+            return '同じ名前のキャラが既にいます。名前を変えて、もう一度お試しください。';
         case 'noName': return 'メインにする方の名前を入れてください。';
         case 'busy': return `混み合っていて${act}できませんでした。少し待って、もう一度お試しください。`;
         case 'network':
@@ -148,6 +152,9 @@ function failureText(error, scene) {
         }
     }
 }
+
+/** 控えを読み込んだ後の新規登録で、名前の重なりを理由に断られたか */
+const isBackupDuplicate = (error, scene) => error.reason === 'duplicate' && scene === 'register' && formState.fromBackup;
 
 const NEW_PASSWORD_TEXTS = {
     required: '新しいパスワードを決めてください。仮のパスワードのままでは保存できません。',
@@ -191,9 +198,10 @@ function updateSubmitButton() {
 }
 
 /** 送信ボタンの上に知らせを出す。空なら消す */
-function showNotice(text, { reload = false, apply = false } = {}) {
+function showNotice(text, { reload = false, apply = false, duplicateHelp = false } = {}) {
     const notice = document.getElementById('form-notice');
     document.getElementById('form-notice-text').textContent = text;
+    document.getElementById('duplicate-help').style.display = duplicateHelp ? 'block' : 'none';
     document.getElementById('btn-reload-defs').style.display = reload ? 'inline-block' : 'none';
     document.getElementById('form-apply-link').style.display = apply ? 'inline-block' : 'none';
     notice.style.display = text ? 'block' : 'none';
@@ -664,7 +672,8 @@ async function handleSubmit(e) {
             formState.passwordDoubt = true;
             text += 'パスワードは、もう新しいものに変わっていることがあります。';
         }
-        showNotice(text, { apply: err.reason === 'tempExpired' });
+        const duplicateHelp = isBackupDuplicate(err, action);
+        showNotice(text, { apply: err.reason === 'tempExpired' || duplicateHelp, duplicateHelp });
         return;
     } finally {
         formState.sending = false;
@@ -842,9 +851,7 @@ function handleFileSelect(e) {
 
             // 1. Cleanse Data
             if (data.id) delete data.id;
-            // Apply (Re-register) Logic
-            if (data.name_kana) data.name_kana += ' (再登録)';
-            if (data.name_en) data.name_en += ' (Re-entry)';
+            formState.fromBackup = true;
 
             // 2. Reset UI to Register Mode
             document.title = "新規登録 - Oriuma DB";
@@ -861,7 +868,7 @@ function handleFileSelect(e) {
 
             // 4. Fill Form
             setContent(data, ''); // Empty password
-            alert('JSONを読み込みました。\n名前の末尾に「(再登録)」を追加し、パスワード欄を空にしました。\n新しいパスワードを設定して登録してください。');
+            alert('控えを読み込みました。内容を入力欄に出しています。\n\n・パスワードは空です。新しく決めて入れてください。\n・新しいキャラとしての登録になります。元のキャラは変わりません。');
         } catch (err) {
             showFailure(err);
         } finally {

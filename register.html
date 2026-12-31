@@ -48,8 +48,8 @@
             </div>
 
             <div id="import-card" class="form-card" style="margin-bottom: 2rem;">
-                <h3>📤 バックアップから復元 (再登録)</h3>
-                <p class="description-text">JSONファイルを読み込んで自動入力します。リネームされ、パスワードはリセットされます。</p>
+                <h3>📤 バックアップ（控え）を読み込む</h3>
+                <p class="description-text">保存しておいたJSONファイルの内容を、下の入力欄に出します。名前はファイルのまま変わりません。パスワードは入っていないので、新しく決めてください。新しいキャラとしての登録になり、元のキャラは変わりません。</p>
                 <input type="file" id="import-json" accept=".json" class="form-control" style="margin-top: 10px;">
             </div>
 
@@ -180,6 +180,12 @@
                 <!-- 読み込み・保存の失敗の知らせ -->
                 <div id="form-notice" class="form-notice" role="alert" style="display: none;">
                     <p id="form-notice-text"></p>
+                    <!-- 控えを読み込んだ後の登録で、名前の重なりを理由に断られたときだけ出す -->
+                    <ul id="duplicate-help" class="duplicate-help" style="display: none;">
+                        <li><strong>そのキャラが自分のもので、内容を直したいとき:</strong> 一覧からそのキャラを開き、「編集する」で直してください。</li>
+                        <li><strong>自分のキャラで、パスワードを忘れたとき:</strong> 下の「フォームで申し出る」から申し出ると、仮のパスワードを受け取れます。</li>
+                        <li><strong>別のキャラとして登録したいとき:</strong> 名前を変えて、もう一度登録してください。カナ名と欧字名の、どちらか片方が同じだけでも登録できません。</li>
+                    </ul>
                     <a id="form-apply-link" href="https://tank-x3.github.io/ContactForm/contact.html?category=%E4%BD%BF%E3%81%84%E6%96%B9%E7%AD%89%E3%81%AE%E8%B3%AA%E5%95%8F&amp;tool=%E3%82%AA%E3%83%AA%E3%82%A6%E3%83%9EDB&amp;template=password" target="_blank" rel="noopener noreferrer" style="display: none;">フォームで申し出る</a>
                     <button id="btn-reload-defs" type="button" class="btn btn-secondary">もう一度読み込む</button>
                 </div>

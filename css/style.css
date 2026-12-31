@@ -526,6 +526,17 @@ a.btn-primary {
     font-size: 0.9rem;
 }
 
+.duplicate-help {
+    margin: 10px 0;
+    padding-left: 1.2em;
+    text-align: left;
+    font-weight: normal;
+}
+
+.duplicate-help li + li {
+    margin-top: 8px;
+}
+
 .temp-password-notice {
     margin: 0 0 2rem;
 }
