@@ -8,8 +8,8 @@
 /** 画面の表示と違う配色でも作れるように、CSS の変数ではなく、ここに色を持つ */
 const PROFILE_COLORS = {
     light: {
-        background: '#FFFFFF', bar: '#69C953', name: '#333333', sub: '#666666', accent: '#FF4081', heading: '#3F9444',
-        line: '#E6EBE5', panel: '#F4F8F3', owner: '#3F9444', ownerPanel: '#E4F5E0'
+        background: '#FFFFFF', bar: '#69C953', name: '#333333', sub: '#666666', accent: '#FF4081', heading: '#2D7C31',
+        line: '#E6EBE5', panel: '#F4F8F3', owner: '#2D7C31', ownerPanel: '#E4F5E0'
     },
     dark: {
         background: '#1E1E1E', bar: '#69C953', name: '#EEEEEE', sub: '#B5B5B5', accent: '#FF80AB', heading: '#81C784',

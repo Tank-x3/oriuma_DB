@@ -10,6 +10,9 @@
     /* 緑の文字だけに使う色。上の 2 つは薄くて、明るい背景では文字が読みにくい */
     --green-text: #2D7C31;
     --green-text-bright: #2D7C31;
+    /* 白い文字を載せる緑（ボタンと、選んだ絞り込み）。暗い表示でも同じ色にする */
+    --green-fill: #2D7C31;
+    --green-fill-hover: #256628;
     --accent-color: #FF4081;
     --accent-hover: #F50057;
     --danger-color: #C62828;
@@ -278,13 +281,13 @@ footer {
 }
 
 .btn-primary {
-    background-color: var(--primary-color);
+    background-color: var(--green-fill);
     color: #FFFFFF;
     /* Always white text on primary btn */
 }
 
 .btn-primary:hover {
-    background-color: var(--primary-dark);
+    background-color: var(--green-fill-hover);
 }
 
 .btn-secondary {
@@ -870,6 +873,16 @@ details[open] summary::after {
 }
 
 .btn-link:hover {
+    color: var(--green-text-bright);
+}
+
+/* ボタンの形のもの（ゲストのタグ編集の「キャンセル」）。地の色を決めないと、暗い表示でもブラウザの明るい灰色になる */
+[data-theme="dark"] .btn.btn-link {
+    background-color: #444;
+    color: #fff;
+}
+
+[data-theme="dark"] .btn.btn-link:hover {
     color: var(--green-text-bright);
 }
 

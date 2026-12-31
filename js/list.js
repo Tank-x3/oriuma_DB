@@ -343,7 +343,7 @@ function createSearchChip(catId, name, isChecked) {
 
 function paintSearchChip(chk) {
     const style = chk.parentElement.style;
-    style.backgroundColor = chk.checked ? 'var(--primary-color, #eebf00)' : 'transparent';
+    style.backgroundColor = chk.checked ? 'var(--green-fill)' : 'transparent';
     style.color = chk.checked ? '#fff' : 'inherit';
     style.borderColor = chk.checked ? 'transparent' : '#ccc';
 }
